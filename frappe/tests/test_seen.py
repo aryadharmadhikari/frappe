@@ -10,6 +10,7 @@ from frappe.utils import get_user_by_email
 class TestSeen(IntegrationTestCase):
 	def tearDown(self):
 		frappe.set_user("Administrator")
+		super().tearDown()
 
 	def test_if_user_is_added(self):
 		ev = frappe.get_doc(

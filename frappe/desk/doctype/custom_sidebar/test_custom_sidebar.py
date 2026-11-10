@@ -62,6 +62,7 @@ class CustomizationTestCase(IntegrationTestCase):
 		frappe.set_user("Administrator")
 		self.wipe()
 		frappe.delete_doc("User", self.user, force=True, ignore_missing=True)
+		super().tearDown()
 
 	def wipe(self, module: str = MODULE):
 		for name in frappe.get_all("Custom Sidebar", filters={"module": module}, pluck="name"):
@@ -471,8 +472,9 @@ class TestWhoMayTouchTheSiteLayer(CustomizationTestCase):
 		self.manager = make_user(MANAGER, ["Desk User", "Workspace Manager"]).name
 
 	def tearDown(self):
-		super().tearDown()
+		frappe.set_user("Administrator")
 		frappe.delete_doc("User", self.manager, force=True, ignore_missing=True)
+		super().tearDown()
 
 	def test_a_desk_user_cannot_write_the_site_layer(self):
 		self.as_user()
@@ -556,8 +558,9 @@ class TestALayerKeepsItsOwner(CustomizationTestCase):
 		self.other = make_user(OTHER, ["Desk User"]).name
 
 	def tearDown(self):
-		super().tearDown()
+		frappe.set_user("Administrator")
 		frappe.delete_doc("User", self.other, force=True, ignore_missing=True)
+		super().tearDown()
 
 	def take(self, name):
 		from frappe.client import set_value
@@ -792,8 +795,9 @@ class TestWhatTheEditorOpensOn(CustomizationTestCase):
 		self.manager = make_user(MANAGER, ["Desk User", "Workspace Manager"]).name
 
 	def tearDown(self):
-		super().tearDown()
+		frappe.set_user("Administrator")
 		frappe.delete_doc("User", self.manager, force=True, ignore_missing=True)
+		super().tearDown()
 
 	def read(self, layer: str, module: str = MODULE):
 		endpoint = get_user_sidebar_layer if layer == "user" else get_site_sidebar_layer
@@ -1094,8 +1098,9 @@ class TestResetToStandard(CustomizationTestCase):
 		self.manager = make_user(MANAGER, ["Desk User", "Workspace Manager"]).name
 
 	def tearDown(self):
-		super().tearDown()
+		frappe.set_user("Administrator")
 		frappe.delete_doc("User", self.manager, force=True, ignore_missing=True)
+		super().tearDown()
 
 	def arrange_every_layer(self):
 		"""A site layer and two people's own, all hiding something."""
@@ -1176,8 +1181,9 @@ class TestAnAddedItemIsStillPermissionChecked(CustomizationTestCase):
 		self.manager = make_user(MANAGER, ["Desk User", "Workspace Manager"]).name
 
 	def tearDown(self):
-		super().tearDown()
+		frappe.set_user("Administrator")
 		frappe.delete_doc("User", self.manager, force=True, ignore_missing=True)
+		super().tearDown()
 
 	def add_to_site_layer(self, **item):
 		save_site_sidebar(MODULE, json.dumps([*self.base_items(), {"added": 1, "type": "Link", **item}]))
@@ -1229,8 +1235,9 @@ class TestTheEditorHidesWhatTheReaderMayNotOpen(CustomizationTestCase):
 		)
 
 	def tearDown(self):
-		super().tearDown()
+		frappe.set_user("Administrator")
 		frappe.delete_doc("User", self.manager, force=True, ignore_missing=True)
+		super().tearDown()
 
 	def links(self, read):
 		return [item["link_to"] for item in read(MODULE)]

@@ -395,6 +395,7 @@ class TestDockPreferences(DockTestCase):
 		frappe.set_user("Administrator")
 		clear_arrangements()
 		delete_user(USER)
+		super().tearDown()
 
 	def test_order_round_trips(self):
 		save_user_dock(APP, payload(GAMMA, ALPHA, BETA))
@@ -511,6 +512,7 @@ class TestDockSiteLayer(DockTestCase):
 		clear_arrangements()
 		for email in (self.MANAGER, self.DESK_USER):
 			delete_user(email)
+		super().tearDown()
 
 	def make_user(self, email, roles):
 		delete_user(email)
@@ -744,6 +746,7 @@ class TestTheAppLayer(DockTestCase):
 		frappe.set_user("Administrator")
 		clear_arrangements()
 		delete_user(self.USER)
+		super().tearDown()
 
 	def ship(self, *items, app=None):
 		"""One app's fragment, declared for the length of the `with` block."""
@@ -1062,6 +1065,7 @@ class TestWhatACustomisationMayDo(DockTestCase):
 		clear_arrangements()
 		for email in (self.MANAGER, self.PERSON):
 			delete_user(email)
+		super().tearDown()
 
 	def make_workspace(self, title, module, roles=None):
 		doc = frappe.get_doc(
@@ -1303,6 +1307,7 @@ class TestTheRowShape(DockTestCase):
 	def tearDown(self):
 		frappe.set_user("Administrator")
 		clear_arrangements()
+		super().tearDown()
 
 	def make_workspace(self, title, module, public=1):
 		doc = frappe.get_doc(
@@ -1504,6 +1509,7 @@ class TestTheCompanionMount(DockTestCase):
 		frappe.set_user("Administrator")
 		clear_arrangements()
 		delete_user(self.USER)
+		super().tearDown()
 
 	def host_and_companion(self, host_rows=None, companion_rows=None, mount_on=None):
 		return shipped_dock(
@@ -1653,6 +1659,7 @@ class TestAnAppWithNoDock(DockTestCase):
 	def tearDown(self):
 		frappe.set_user("Administrator")
 		clear_arrangements()
+		super().tearDown()
 
 	def test_an_app_with_no_record_resolves_to_zero_entries(self):
 		with shipped_dock({self.APP: []}):
@@ -1942,6 +1949,7 @@ class TestTheExportRoad(IntegrationTestCase):
 		clear_arrangements_for(self.APP)
 		self.drop_modules()
 		frappe.db.commit()  # nosemgrep
+		super().tearDown()
 
 	def make_modules(self):
 		self.drop_modules()
@@ -2299,6 +2307,7 @@ class TestAddModule(IntegrationTestCase):
 		for email in (self.MANAGER, self.CURATOR, self.DESK_USER):
 			if user := get_user_by_email(email):
 				frappe.delete_doc("User", user, force=True)
+		super().tearDown()
 
 	def save(self, icon=None):
 		row = {"link_type": "Sidebar", "link_to": self.MODULE, "title": self.MODULE, "added": 1}
