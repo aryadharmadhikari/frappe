@@ -20,7 +20,6 @@ class TestAutoAssign(IntegrationTestCase):
 		make_test_records("User")
 		if not frappe.db.exists("DocType", TEST_DOCTYPE):
 			create_test_doctype(TEST_DOCTYPE)
-		frappe.db.delete("Assignment Rule")
 		self.user = get_user_by_email("test@example.com")
 		self.user1 = get_user_by_email("test1@example.com")
 		self.user2 = get_user_by_email("test2@example.com")
