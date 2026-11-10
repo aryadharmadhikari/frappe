@@ -3587,8 +3587,11 @@ class TestJSONFieldQueries(IntegrationTestCase):
 				{"fieldname": "secret", "label": "Secret", "fieldtype": "JSON", "permlevel": 1},
 			],
 		).insert(ignore_if_duplicate=True)
-		cls.names = {
-			label: frappe.get_doc(doctype=cls.doctype, payload=payload).insert().name
+
+	def setUp(self):
+		super().setUp()
+		self.names = {
+			label: frappe.get_doc(doctype=self.doctype, payload=payload).insert().name
 			for label, payload in (("null", None), ("empty", "[]"), ("filled", '["x"]'))
 		}
 

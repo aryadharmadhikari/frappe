@@ -299,9 +299,8 @@ class TestTheGridWorksExactlyAsItDoesToday(IconGridTestCase):
 	model owns visibility and routing. The two gates compose with AND and are never reconciled.
 	"""
 
-	@classmethod
-	def setUpClass(cls):
-		super().setUpClass()
+	def setUp(self):
+		super().setUp()
 		if not (user := get_user_by_email(USER)):
 			user = (
 				frappe.get_doc(
@@ -316,7 +315,7 @@ class TestTheGridWorksExactlyAsItDoesToday(IconGridTestCase):
 				.insert()
 				.name
 			)
-		cls.user = user
+		self.user = user
 		if not get_user_by_email(VIEWER):
 			frappe.get_doc(
 				{
