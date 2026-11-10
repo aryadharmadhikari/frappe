@@ -18,7 +18,6 @@ class TestFlowSafeExec(IntegrationTestCase):
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
-		frappe.db.rollback()
 		super().tearDown()
 
 	def _run(self, code):
