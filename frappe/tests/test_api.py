@@ -21,6 +21,7 @@ from frappe.tests.utils import cleanup_committed_test_data, whitelist_for_tests
 from frappe.tests.utils.test_capabilities import TestService, requires_test_service
 from frappe.utils import cint, get_test_client, get_url, get_user_by_email
 
+
 @contextmanager
 def suppress_stdout():
 	"""Supress stdout for tests which expectedly make noise
@@ -48,7 +49,6 @@ def make_request(
 	t.start()
 	t.join()
 	return t._return
-
 
 
 class ThreadWithReturnValue(Thread):
@@ -886,7 +886,6 @@ class TestAPIResponse(FrappeAPITestCase):
 		for redirect, expected_redirect in expected_redirects.items():
 			response = self.get(f"/login?{urlencode({'redirect-to': redirect})}", {"sid": self.sid})
 			self.assertEqual(response.location, expected_redirect)
-
 
 
 @whitelist_for_tests()

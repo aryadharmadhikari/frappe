@@ -1418,7 +1418,6 @@ class TestReadOnlyMode(FrappeAPITestCase):
 		self.assertEqual(response.json["errors"][0]["type"], "InReadOnlyMode")
 
 
-
 @whitelist_for_tests()
 def test(*, fail: int | bool = False, handled: int | bool = True, message: str = "Failed"):
 	if fail:
