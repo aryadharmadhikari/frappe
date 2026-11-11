@@ -28,6 +28,7 @@ from frappe.frappeclient import AuthError, FrappeClient
 from frappe.sessions import Session, get_expired_sessions, get_expiry_in_seconds, hash_sid
 from frappe.tests import IntegrationTestCase, UnitTestCase
 from frappe.tests.test_api import FrappeAPITestCase
+from frappe.tests.utils import cleanup_committed_test_data
 from frappe.tests.utils.test_capabilities import TestService, requires_test_service
 from frappe.utils import get_datetime, get_site_url, get_user_by_email, now
 from frappe.utils.data import add_to_date, sha256_hash
@@ -61,12 +62,17 @@ class TestAuth(IntegrationTestCase):
 	def setUpClass(cls):
 		super().setUpClass()
 		cls.HOST_NAME = frappe.get_site_config().host_name or get_site_url(frappe.local.site)
-		cls.test_user_email = "test_auth@test.com"
-		cls.test_user_name = "test_auth_user"
+		suffix = frappe.generate_hash(length=10)
+		cls.test_user_email = f"test-auth-{suffix}@example.com"
+		cls.test_user_name = f"test_auth_{suffix}"
 		cls.test_user_mobile = "+911234567890"
 		cls.test_user_password = "pwd_012"
 
-		cls.tearDownClass()
+		cls.addClassCleanup(
+			cleanup_committed_test_data,
+			lambda: (user := get_user_by_email(cls.test_user_email))
+			and frappe.delete_doc("User", user, force=True),
+		)
 		cls.test_user = add_user(
 			email=cls.test_user_email,
 			password=cls.test_user_password,
@@ -76,18 +82,34 @@ class TestAuth(IntegrationTestCase):
 
 	@classmethod
 	def tearDownClass(cls):
-		frappe.db.rollback()
-		if user := get_user_by_email(cls.test_user_email):
-			frappe.delete_doc("User", user, force=True)
 		frappe.local.request_ip = None
 		frappe.form_dict.email = None
 		frappe.local.response["http_status_code"] = None
-		frappe.db.commit()
+		super().tearDownClass()
 
-	def set_system_settings(self, k, v):
-		frappe.db.set_single_value("System Settings", k, v)
+	def setUp(self):
+		super().setUp()
+		self.original_settings = {}
+		self.enterContext(
+			patch.dict(frappe.conf, mail_server="localhost", auto_email_id="auth-tests@example.com")
+		)
+
+	def set_system_settings(self, key, value, *, publish=False):
+		if key not in self.original_settings:
+			self.original_settings[key] = frappe.db.get_single_value("System Settings", key)
+			self.addCleanup(self.restore_system_setting, key)
+		frappe.db.set_single_value("System Settings", key, value)
 		frappe.clear_cache()
-		frappe.db.commit()
+		if publish:
+			frappe.db.commit()  # nosemgrep
+
+	def restore_system_setting(self, key):
+		frappe.db.rollback()
+		original = self.original_settings[key]
+		if frappe.db.get_single_value("System Settings", key) != original:
+			frappe.db.set_single_value("System Settings", key, original)
+			frappe.db.commit()  # nosemgrep
+		frappe.clear_cache()
 
 	def test_request_init_on_cold_module_map_keeps_guest(self):
 		frappe.client_cache.delete_value("installed_app_modules")
@@ -198,8 +220,8 @@ class TestAuth(IntegrationTestCase):
 
 	@requires_test_service(TestService.WEB_SERVER)
 	def test_allow_login_using_mobile(self):
-		self.set_system_settings("allow_login_using_mobile_number", 1)
-		self.set_system_settings("allow_login_using_user_name", 0)
+		self.set_system_settings("allow_login_using_mobile_number", 1, publish=True)
+		self.set_system_settings("allow_login_using_user_name", 0, publish=True)
 
 		# Login by both email and mobile should work
 		FrappeClient(self.HOST_NAME, self.test_user_mobile, self.test_user_password)
@@ -211,8 +233,8 @@ class TestAuth(IntegrationTestCase):
 
 	@requires_test_service(TestService.WEB_SERVER)
 	def test_allow_login_using_only_email(self):
-		self.set_system_settings("allow_login_using_mobile_number", 0)
-		self.set_system_settings("allow_login_using_user_name", 0)
+		self.set_system_settings("allow_login_using_mobile_number", 0, publish=True)
+		self.set_system_settings("allow_login_using_user_name", 0, publish=True)
 
 		# Login by mobile number should fail
 		with self.assertRaises(AuthError):
@@ -227,8 +249,8 @@ class TestAuth(IntegrationTestCase):
 
 	@requires_test_service(TestService.WEB_SERVER)
 	def test_allow_login_using_username(self):
-		self.set_system_settings("allow_login_using_mobile_number", 0)
-		self.set_system_settings("allow_login_using_user_name", 1)
+		self.set_system_settings("allow_login_using_mobile_number", 0, publish=True)
+		self.set_system_settings("allow_login_using_user_name", 1, publish=True)
 
 		# Mobile login should fail
 		with self.assertRaises(AuthError):
@@ -240,8 +262,8 @@ class TestAuth(IntegrationTestCase):
 
 	@requires_test_service(TestService.WEB_SERVER)
 	def test_allow_login_using_username_and_mobile(self):
-		self.set_system_settings("allow_login_using_mobile_number", 1)
-		self.set_system_settings("allow_login_using_user_name", 1)
+		self.set_system_settings("allow_login_using_mobile_number", 1, publish=True)
+		self.set_system_settings("allow_login_using_user_name", 1, publish=True)
 
 		# Both email and username and mobile logins should work
 		FrappeClient(self.HOST_NAME, self.test_user_mobile, self.test_user_password)
@@ -250,8 +272,7 @@ class TestAuth(IntegrationTestCase):
 
 	@requires_test_service(TestService.WEB_SERVER)
 	def test_deny_multiple_login(self):
-		self.set_system_settings("deny_multiple_sessions", 1)
-		self.addCleanup(self.set_system_settings, "deny_multiple_sessions", 0)
+		self.set_system_settings("deny_multiple_sessions", 1, publish=True)
 
 		first_login = FrappeClient(self.HOST_NAME, self.test_user_email, self.test_user_password)
 		first_login.get_list("ToDo")
@@ -271,8 +292,7 @@ class TestAuth(IntegrationTestCase):
 	@requires_test_service(TestService.WEB_SERVER)
 	def test_disable_user_pass_login(self):
 		FrappeClient(self.HOST_NAME, self.test_user_email, self.test_user_password).get_list("ToDo")
-		self.set_system_settings("disable_user_pass_login", 1)
-		self.addCleanup(self.set_system_settings, "disable_user_pass_login", 0)
+		self.set_system_settings("disable_user_pass_login", 1, publish=True)
 
 		with self.assertRaises(Exception):
 			FrappeClient(self.HOST_NAME, self.test_user_email, self.test_user_password).get_list("ToDo")
@@ -282,10 +302,8 @@ class TestAuth(IntegrationTestCase):
 		from frappe.utils import add_days, set_request, today
 
 		self.set_system_settings("force_user_to_reset_password", 1)
-		self.addCleanup(self.set_system_settings, "force_user_to_reset_password", 0)
 
 		frappe.db.set_value("User", self.test_user, "last_password_reset_date", add_days(today(), -2))
-		frappe.db.commit()
 
 		set_request(method="POST", path="/api/method/login")
 		frappe.form_dict.usr = self.test_user_email
@@ -307,18 +325,12 @@ class TestAuth(IntegrationTestCase):
 		from frappe.auth import LoginManager
 		from frappe.utils import add_days, set_request, today
 
-		system_settings = frappe.get_doc("System Settings")
-		system_settings.enable_two_factor_auth = 1
-		system_settings.two_factor_method = "OTP App"
-		system_settings.flags.ignore_mandatory = True
-		system_settings.save(ignore_permissions=True)
-		self.addCleanup(self.set_system_settings, "enable_two_factor_auth", 0)
+		self.set_system_settings("enable_two_factor_auth", 1)
+		self.set_system_settings("two_factor_method", "OTP App")
 
 		self.set_system_settings("force_user_to_reset_password", 1)
-		self.addCleanup(self.set_system_settings, "force_user_to_reset_password", 0)
 
 		frappe.db.set_value("User", self.test_user, "last_password_reset_date", add_days(today(), -2))
-		frappe.db.commit()
 
 		set_request(method="POST", path="/api/method/login")
 		frappe.form_dict.usr = self.test_user_email
@@ -339,7 +351,6 @@ class TestAuth(IntegrationTestCase):
 		from frappe.utils import add_days, set_request, today
 
 		self.set_system_settings("force_user_to_reset_password", 1)
-		self.addCleanup(self.set_system_settings, "force_user_to_reset_password", 0)
 
 		frappe.db.set_value(
 			"User",
@@ -376,13 +387,33 @@ class TestAuth(IntegrationTestCase):
 			return frappe.local.response.home_page
 
 		self.addCleanup(frappe.form_dict.clear)
-		self.addCleanup(self.set_system_settings, "default_app", "")
 		for doctype, field in (("Website Settings", "home_page"), ("Portal Settings", "default_portal_home")):
 			self.addCleanup(
-				frappe.db.set_single_value, doctype, field, frappe.db.get_single_value(doctype, field)
+				cleanup_committed_test_data,
+				frappe.db.set_single_value,
+				doctype,
+				field,
+				frappe.db.get_single_value(doctype, field),
 			)
-		self.addCleanup(frappe.db.set_value, "Role", "System Manager", "home_page", None)
-		self.addCleanup(frappe.db.set_value, "User", self.test_user, "default_workspace", None)
+			frappe.db.set_single_value(doctype, field, None)
+		self.addCleanup(
+			cleanup_committed_test_data,
+			frappe.db.set_value,
+			"Role",
+			"System Manager",
+			"home_page",
+			frappe.db.get_value("Role", "System Manager", "home_page"),
+		)
+		frappe.db.set_value("Role", "System Manager", "home_page", None)
+		self.addCleanup(
+			cleanup_committed_test_data,
+			frappe.db.set_value,
+			"User",
+			self.test_user,
+			"default_workspace",
+			None,
+		)
+		self.set_system_settings("default_app", "")
 
 		# only frappe is installed in CI, and the apps screen leaves it out
 		with patch("frappe.apps.get_apps", return_value=[{"name": "test_app", "route": "/desk/test-app"}]):
