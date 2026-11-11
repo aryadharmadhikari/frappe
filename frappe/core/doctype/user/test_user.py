@@ -38,7 +38,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.tests.classes.context_managers import change_settings
 from frappe.tests.test_api import FrappeAPITestCase
 from frappe.tests.test_query_builder import db_type_is, unimplemented_for
-from frappe.tests.utils import toggle_test_mode
+from frappe.tests.utils import cleanup_committed_test_data, toggle_test_mode
 from frappe.tests.utils.test_capabilities import TestService, requires_test_service
 from frappe.utils import (
 	add_days,
@@ -1407,24 +1407,29 @@ def test_user(
 	`generated_id` gives the user a random ID instead of their email. Saving a freshly loaded copy
 	of such a user fails: validation copies the ID into the email.
 	"""
+	first_name = first_name or frappe.generate_hash()
+	email = email or (first_name + "@example.com")
+	user: User = frappe.new_doc(
+		"User",
+		send_welcome_email=0,
+		email=email,
+		first_name=first_name,
+		**kwargs,
+	)
+	user.append_roles(*roles)
+	user.flags.skip_email_from_name = generated_id
 	try:
-		first_name = first_name or frappe.generate_hash()
-		email = email or (first_name + "@example.com")
-		user: User = frappe.new_doc(
-			"User",
-			send_welcome_email=0,
-			email=email,
-			first_name=first_name,
-			**kwargs,
-		)
-		user.append_roles(*roles)
-		user.flags.skip_email_from_name = generated_id
 		user.insert(set_name=frappe.generate_hash(length=10) if generated_id else None)
+		if commit:
+			frappe.db.commit()  # nosemgrep
 		yield user
-		commit and frappe.db.commit()
 	finally:
-		user.delete(force=True, ignore_permissions=True)
-		commit and frappe.db.commit()
+		if commit:
+			cleanup_committed_test_data(
+				frappe.delete_doc_if_exists, "User", user.name, force=True, ignore_permissions=True
+			)
+		elif user.name:
+			user.delete(force=True, ignore_permissions=True)
 
 
 def get_or_create_user(email: str) -> str:
