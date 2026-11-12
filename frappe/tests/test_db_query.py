@@ -1220,7 +1220,7 @@ class TestDBQuery(IntegrationTestCase):
 		``frappe.db.get_values`` and ``get_query(..., ignore_permissions=True)``
 		intentionally do not mask.
 		"""
-		from frappe.core.doctype.doctype.test_doctype import insert_test_doctype, new_doctype
+		from frappe.core.doctype.doctype.test_doctype import new_doctype
 
 		frappe.delete_doc_if_exists("DocType", "Test Masked Pluck")
 		new_doctype(
@@ -1286,7 +1286,7 @@ class TestDBQuery(IntegrationTestCase):
 		"""
 		from pypika import functions as fn
 
-		from frappe.core.doctype.doctype.test_doctype import insert_test_doctype, new_doctype
+		from frappe.core.doctype.doctype.test_doctype import new_doctype
 
 		frappe.delete_doc_if_exists("DocType", "Test Masked Pluck Wrapped")
 		new_doctype(
@@ -1333,7 +1333,7 @@ class TestDBQuery(IntegrationTestCase):
 		frappe.set_user("Administrator")
 
 	def test_fieldname_starting_with_int(self):
-		from frappe.core.doctype.doctype.test_doctype import insert_test_doctype, new_doctype
+		from frappe.core.doctype.doctype.test_doctype import new_doctype
 
 		frappe.delete_doc_if_exists("DocType", "dt_with_int_named_fieldname")
 		frappe.delete_doc_if_exists("DocType", "table_dt")
