@@ -18,6 +18,7 @@ from frappe.query_builder import Field
 from frappe.query_builder.functions import Concat_ws
 from frappe.tests import IntegrationTestCase, UnitTestCase, timeout
 from frappe.tests.test_query_builder import db_type_is, run_only_if, unimplemented_for
+from frappe.tests.utils import cleanup_committed_test_data
 from frappe.utils import add_days, get_user_by_email, now, random_string, set_request
 from frappe.utils.data import now_datetime
 from frappe.utils.testutils import clear_custom_fields
@@ -2792,7 +2793,8 @@ class TestConcurrency(IntegrationTestCase):
 		note = frappe.new_doc("Note")
 		note.title = note.content = frappe.generate_hash()
 		note.insert()
-		frappe.db.commit()  # ensure that second connection can see the document
+		self.addCleanup(cleanup_committed_test_data, frappe.delete_doc_if_exists, note.doctype, note.name)
+		frappe.db.commit()  # nosemgrep
 
 		with self.primary_connection():
 			n1 = frappe.get_doc(note.doctype, note.name)
@@ -2804,7 +2806,8 @@ class TestConcurrency(IntegrationTestCase):
 	@run_only_if(db_type_is.SQLITE)
 	def test_stale_sqlite_snapshot_cannot_overwrite_a_newer_value(self):
 		note = frappe.get_doc(doctype="Note", title=frappe.generate_hash(), content="original").insert()
-		frappe.db.commit()
+		self.addCleanup(cleanup_committed_test_data, frappe.delete_doc_if_exists, note.doctype, note.name)
+		frappe.db.commit()  # nosemgrep
 
 		with self.primary_connection():
 			stale_note = frappe.get_doc(note.doctype, note.name)
@@ -2828,7 +2831,8 @@ class TestConcurrency(IntegrationTestCase):
 		note = frappe.new_doc("Note")
 		note.title = note.content = frappe.generate_hash()
 		note.insert()
-		frappe.db.commit()  # ensure that second connection can see the document
+		self.addCleanup(cleanup_committed_test_data, frappe.delete_doc_if_exists, note.doctype, note.name)
+		frappe.db.commit()  # nosemgrep
 		original_title = note.title
 		new_title = frappe.generate_hash()
 
