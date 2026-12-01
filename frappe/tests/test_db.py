@@ -668,7 +668,6 @@ class TestDB(IntegrationTestCase):
 			frappe.db.rollback(save_point=save_point)
 			doc_kept = frappe.get_doc(doctype="ToDo", description="nope").save()
 			created_docs.append(doc_kept.name)
-		frappe.db.commit()
 
 		for d in failed_docs:
 			self.assertFalse(frappe.db.exists("ToDo", d))
@@ -693,8 +692,6 @@ class TestDB(IntegrationTestCase):
 				doc_gone = frappe.get_doc(doctype="ToDo", description="nope").save()
 				failed_docs.append(doc_gone.name)
 				raise SpecificExc
-
-		frappe.db.commit()
 
 		for d in failed_docs:
 			self.assertFalse(frappe.db.exists("ToDo", d))
@@ -3417,7 +3414,6 @@ class TestBulkInsertCopy(IntegrationTestCase):
 
 		rows = [("a", 1, "x"), ("b", 2, None), ("c\twith\ttabs", 3, "line\nbreak")]
 		frappe.db.bulk_insert("BulkLoadTest", ["name", "qty", "note"], rows)
-		frappe.db.commit()  # nosemgrep
 
 		got = frappe.db.sql("SELECT `name`, `qty`, `note` FROM `tabBulkLoadTest` ORDER BY `qty`")
 		self.assertEqual(len(got), 3)
@@ -3435,7 +3431,6 @@ class TestBulkInsertCopy(IntegrationTestCase):
 
 		value = datetime.timedelta(hours=2, minutes=30, seconds=15)
 		frappe.db.bulk_insert("BulkTimeTest", ["name", "at"], [("a", value)])
-		frappe.db.commit()  # nosemgrep
 
 		self.assertEqual(frappe.db.sql('SELECT "at" FROM "tabBulkTimeTest"')[0][0], value)
 
@@ -3448,7 +3443,6 @@ class TestBulkInsertCopy(IntegrationTestCase):
 		self.addCleanup(frappe.db.sql_ddl, "DROP TABLE IF EXISTS `tabBulkFlagTest`")
 
 		frappe.db.bulk_insert("BulkFlagTest", ["name", "flag"], [("a", True), ("b", False)])
-		frappe.db.commit()  # nosemgrep
 
 		got = dict(frappe.db.sql('SELECT "name", "flag" FROM "tabBulkFlagTest"'))
 		self.assertEqual(got["a"], 1)

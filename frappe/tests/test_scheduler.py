@@ -209,6 +209,5 @@ def get_test_job(method="frappe.tests.test_scheduler.test_timeout_10", frequency
 		job = frappe.get_doc("Scheduled Job Type", dict(method=method))
 		job.db_set("last_execution", "2010-01-01 00:00:00")
 		job.db_set("frequency", frequency)
-	frappe.db.commit()
 
 	return job

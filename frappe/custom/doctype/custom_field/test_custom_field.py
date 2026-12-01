@@ -37,8 +37,6 @@ class TestCustomField(IntegrationTestCase):
 			}
 		)
 
-		frappe.db.commit()
-
 		self.assertTrue(frappe.db.exists("Custom Field", "Address-_test_custom_field_1"))
 		self.assertTrue(frappe.db.exists("Custom Field", "Address-_test_custom_field_2"))
 		self.assertTrue(frappe.db.exists("Custom Field", "Contact-_test_custom_field_2"))

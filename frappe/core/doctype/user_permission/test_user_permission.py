@@ -131,7 +131,6 @@ class TestUserPermission(IntegrationTestCase):
 		self.assertEqual(is_created, 1)
 
 		is_created = add_user_permissions(param)
-		frappe.db.commit()
 
 		removed_apply_to_all = frappe.db.exists("User Permission", get_exists_param(user))
 		is_created_applicable_first = frappe.db.exists(

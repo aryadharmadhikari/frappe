@@ -58,7 +58,6 @@ class TestGlobalSearch(IntegrationTestCase):
 			).insert()
 
 		global_search.sync_global_search()
-		frappe.db.commit()
 
 	def test_search(self):
 		self.insert_test_events()
@@ -132,7 +131,6 @@ class TestGlobalSearch(IntegrationTestCase):
 		event = frappe.get_doc("Event", frappe.get_all("Event")[0].name)
 		event.subject = test_subject
 		event.save()
-		frappe.db.commit()
 		global_search.sync_global_search()
 		results = global_search.search("testing global search")
 
@@ -205,7 +203,6 @@ class TestGlobalSearch(IntegrationTestCase):
 
 		frappe.delete_doc("Event", event_name)
 		global_search.sync_global_search()
-		frappe.db.commit()
 
 		results = global_search.search(test_subject)
 		self.assertTrue(
@@ -232,7 +229,6 @@ class TestGlobalSearch(IntegrationTestCase):
 			doc.insert()
 
 		global_search.sync_global_search()
-		frappe.db.commit()
 
 	def test_get_field_value(self):
 		cases = [
@@ -305,7 +301,6 @@ class TestGlobalSearch(IntegrationTestCase):
 	def test_web_page_index(self):
 		global_search.update_global_search_for_all_web_pages()
 		global_search.sync_global_search()
-		frappe.db.commit()
 		results = global_search.web_search("login")
 		self.assertTrue("login" in results[0].content)
 		results = global_search.web_search(

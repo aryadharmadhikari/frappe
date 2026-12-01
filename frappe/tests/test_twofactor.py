@@ -303,7 +303,6 @@ def enable_2fa(bypass_two_factor_auth=0, bypass_restrict_ip_check=0):
 	system_settings.two_factor_method = "OTP App"
 	system_settings.flags.ignore_mandatory = True
 	system_settings.save(ignore_permissions=True)
-	frappe.db.commit()
 
 
 def disable_2fa():
@@ -311,7 +310,6 @@ def disable_2fa():
 	system_settings.enable_two_factor_auth = 0
 	system_settings.flags.ignore_mandatory = True
 	system_settings.save(ignore_permissions=True)
-	frappe.db.commit()
 
 
 def toggle_2fa_all_role(state=None):
@@ -323,7 +321,6 @@ def toggle_2fa_all_role(state=None):
 
 	all_role.two_factor_auth = cint(state)
 	all_role.save(ignore_permissions=True)
-	frappe.db.commit()
 
 
 def get_otp(user):
