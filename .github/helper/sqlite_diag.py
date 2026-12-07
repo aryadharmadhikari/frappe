@@ -32,12 +32,20 @@ class ShardDiagnostics:
 			"run_queue_mean": mean(r["r"] for r in rows),
 			"run_queue_p95": p95([r["r"] for r in rows]),
 			"idle_pct_mean": mean(r["id"] for r in rows),
+			# The mean hides saturation: idle rises once workers finish. Report the median too.
+			"idle_pct_median": statistics.median(r["id"] for r in rows),
+			"saturated_pct": round(100 * sum(r["id"] <= 5 for r in rows) / len(rows), 1),
 			"io_wait_pct_mean": mean(r["wa"] for r in rows),
 			"io_wait_pct_max": max(r["wa"] for r in rows),
 		}
 
 	def memory(self) -> dict:
-		available = [int(x) // 1024 for x in self.lines("mem_available_kb.log") if x.isdigit()]
+		# Each line is "<epoch seconds> <kB>".
+		available = [
+			int(x.split()[-1]) // 1024
+			for x in self.lines("mem_available_kb.log")
+			if x.split()[-1:] and x.split()[-1].isdigit()
+		]
 		rss = [m["peak_rss_mb"] for m in self.modules()]
 		return {
 			"min_available_mb": min(available, default=None),
@@ -61,7 +69,7 @@ class ShardDiagnostics:
 	def modules(self) -> list[dict]:
 		rows = []
 		for line in self.lines("modules.tsv"):
-			worker, module, restore_ms, test_ms, rss_kb = line.split("\t")
+			worker, module, restore_ms, test_ms, rss_kb = line.split("\t")[:5]
 			rows.append(
 				{
 					"worker": int(worker),
@@ -80,7 +88,11 @@ class ShardDiagnostics:
 			return []
 		# Skip the first sample: vmstat reports averages since boot there.
 		samples = [line.split() for line in lines if line.split()[:1] != ["r"] and line[:1] != "p"][1:]
-		return [{key: int(value) for key, value in zip(header, s, strict=False)} for s in samples]
+		# With -t the last two tokens are the date and time; keep only the numeric columns.
+		return [
+			{key: int(value) for key, value in zip(header, s, strict=False) if value.isdigit()}
+			for s in samples
+		]
 
 	def lines(self, name: str) -> list[str]:
 		path = self.folder / name
