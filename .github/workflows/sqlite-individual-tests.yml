@@ -1,9 +1,19 @@
 name: SQLite Individual
+# DIAGNOSTIC: names manual runs after their layout, so runs are easy to tell apart.
+run-name: SQLite Individual ${{ inputs.shard_count && format('{0}x{1}', inputs.shard_count, inputs.workers) || '' }}
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    # DIAGNOSTIC: lets a manual run choose the layout.
+    inputs:
+      shard_count:
+        description: Number of shards
+        default: "4"
+      workers:
+        description: Test processes per shard
+        default: "2"
 
 concurrency:
   # Another label's event gets its own group, so it cannot cancel a run in progress.
@@ -15,9 +25,11 @@ permissions:
   contents: read
 
 env:
-  SHARD_COUNT: 4
+  SHARD_COUNT: ${{ inputs.shard_count || 4 }}
   # Test processes that run side by side in one shard, each on its own copy of the site.
-  WORKERS: 2
+  WORKERS: ${{ inputs.workers || 2 }}
+  # DIAGNOSTIC: where the resource samples and module timings go.
+  DIAG_DIR: ${{ github.workspace }}/sqlite-diag
 
 jobs:
   checkrun:
@@ -142,6 +154,15 @@ jobs:
             mv site_config.json.new site_config.json
             cd - > /dev/null
           done
+      - name: Start resource sampling
+        # DIAGNOSTIC: samples CPU, disk wait and free memory every 5 seconds while the tests run.
+        shell: bash
+        run: |
+          mkdir -p "$DIAG_DIR"
+          { echo "nproc=$(nproc)"; lscpu | grep -E '^Model name'; free -m; df -h "$GITHUB_WORKSPACE"; } | tee "$DIAG_DIR/runner.txt"
+          command -v /usr/bin/time > /dev/null || sudo apt-get install -y -qq time
+          nohup vmstat -n 5 > "$DIAG_DIR/vmstat.log" 2>&1 &
+          nohup bash -c 'while sleep 5; do awk "/MemAvailable/ {print \$2}" /proc/meminfo; done' > "$DIAG_DIR/mem_available_kb.log" 2>&1 &
       - name: Run Tests
         shell: bash
         run: |
@@ -160,11 +181,19 @@ jobs:
             while IFS= read -r test; do
               # MariaDB's individual-test workflow gives every module a fresh site. Restore the
               # SQLite site too, so committed database rows and files cannot leak between modules.
+              local t0 t1 t2
+              t0=$(date +%s%N)
               rsync --archive --delete "$pristine/" "sites/$site/"
               redis-cli -u "$cache_url" flushdb > /dev/null
 
               echo "Running $test"
-              bench --site "$site" run-tests --app frappe --module "$test" || status=1
+              t1=$(date +%s%N)
+              # DIAGNOSTIC: GNU time records the module's peak memory (KB) in the file.
+              /usr/bin/time -f "%M" -o "$DIAG_DIR/rss-$worker" \
+                bench --site "$site" run-tests --app frappe --module "$test" || status=1
+              t2=$(date +%s%N)
+              printf '%s\t%s\t%s\t%s\t%s\n' "$worker" "$test" "$(((t1 - t0) / 1000000))" \
+                "$(((t2 - t1) / 1000000))" "$(tail -n 1 "$DIAG_DIR/rss-$worker")" >> "$DIAG_DIR/modules.tsv"
             done < <(awk -v workers="$WORKERS" -v worker="$worker" 'NR % workers == worker - 1' shard_tests.txt)
             return "$status"
           }
@@ -183,6 +212,21 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+      - name: Summarise resource use
+        # DIAGNOSTIC
+        if: always()
+        shell: bash
+        run: |
+          pkill vmstat || true
+          pkill -f MemAvailable || true
+          python3 apps/frappe/.github/helper/sqlite_diag.py "$DIAG_DIR" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload resource data
+        # DIAGNOSTIC
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sqlite-diag-${{ env.SHARD_COUNT }}x${{ env.WORKERS }}-shard${{ matrix.shard }}
+          path: sqlite-diag/
 
   http-integration:
     needs: checkrun
