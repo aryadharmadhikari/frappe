@@ -1,15 +1,26 @@
 name: Server
+# DIAGNOSTIC: names manual runs after their layout, so runs are easy to tell apart.
+run-name: Server ${{ inputs.shards && format('{0}x{1}', inputs.shards, inputs.workers) || '' }}
 
 on:
   pull_request:
   merge_group:
   workflow_dispatch:
+    # DIAGNOSTIC: lets a manual run choose the layout. Empty keeps the normal behaviour.
+    inputs:
+      shards:
+        description: Number of shards
+        default: ""
+      workers:
+        description: Test processes per shard
+        default: ""
   schedule:
     # Run everday at midnight UTC / 5:30 IST
     - cron: "0 0 * * *"
 
 concurrency:
-  group: server-${{ github.event_name }}-${{ github.event.number || github.ref_name }}
+  # DIAGNOSTIC: manual layout runs get their own group so they do not cancel each other.
+  group: server-${{ github.event_name }}-${{ github.event.number || github.ref_name }}${{ inputs.shards && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -26,8 +37,8 @@ jobs:
       build: ${{ steps.check-build.outputs.build }}
       run_postgres: ${{ steps.check-build.outputs.run_postgres }}
       tests: ${{ steps.check-build.outputs.tests }}
-      shards: ${{ steps.check-build.outputs.shards }}
-      shard_total: ${{ steps.check-build.outputs.shard_total }}
+      shards: ${{ steps.layout.outputs.shards || steps.check-build.outputs.shards }}
+      shard_total: ${{ steps.layout.outputs.shard_total || steps.check-build.outputs.shard_total }}
     steps:
       - name: Clone
         uses: actions/checkout@v7
@@ -52,6 +63,15 @@ jobs:
           HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           REPO_NAME: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Layout from inputs
+        # DIAGNOSTIC
+        id: layout
+        if: ${{ inputs.shards }}
+        run: |
+          echo "shards=$(jq -nc --argjson n "$SHARDS" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
+          echo "shard_total=$SHARDS" >> "$GITHUB_OUTPUT"
+        env:
+          SHARDS: ${{ inputs.shards }}
 
   test:
     name: Integration
@@ -64,7 +84,9 @@ jobs:
       # noisy 3rd party library warnings
       PYTHONWARNINGS: "module,ignore:::babel.messages.extract"
       DB_ROOT_PASSWORD: db_root
-      WORKERS: 2
+      WORKERS: ${{ inputs.workers || 2 }}
+      # DIAGNOSTIC: where the resource samples go.
+      DIAG_DIR: ${{ github.workspace }}/resource-diag
 
     strategy:
       fail-fast: false
@@ -130,6 +152,15 @@ jobs:
             mv site_config.json "sites/$site/site_config.json"
           done
 
+      - name: Start resource sampling
+        # DIAGNOSTIC: samples CPU, disk wait, free memory and the database container every 5 seconds.
+        run: |
+          mkdir -p "$DIAG_DIR"
+          { echo "nproc=$(nproc)"; lscpu | grep -E '^Model name'; free -m; df -h "$GITHUB_WORKSPACE"; } | tee "$DIAG_DIR/runner.txt"
+          nohup vmstat -n 5 > "$DIAG_DIR/vmstat.log" 2>&1 &
+          nohup bash -c 'while sleep 5; do awk "/MemAvailable/ {print \$2}" /proc/meminfo; done' > "$DIAG_DIR/mem_available_kb.log" 2>&1 &
+          nohup bash -c 'while sleep 5; do docker stats --no-stream --format "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}"; done' > "$DIAG_DIR/docker_stats.log" 2>&1 &
+
       - name: Run Tests
         run: |
           cd sites
@@ -147,6 +178,9 @@ jobs:
             IMPACT_MAP_OUTFILE="${IMPACT_MAP_OUTFILE:+${IMPACT_MAP_OUTFILE%.json}-$worker.json}" \
               ../env/bin/python3 ../apps/frappe/.github/helper/ci.py &> "worker-$worker.log" &
             pids+=($!)
+            # DIAGNOSTIC: records how long each worker runs, to measure imbalance.
+            ( pid=$!; t0=$(date +%s); while kill -0 "$pid" 2> /dev/null; do sleep 1; done
+              printf '%s\t%s\n' "$worker" "$(( $(date +%s) - t0 ))" >> "$DIAG_DIR/workers.tsv" ) &
           done
 
           status=0
@@ -167,6 +201,23 @@ jobs:
           IMPACT_MAP_OUTFILE: ${{ github.event_name == 'schedule' && format('impact-map-{0}-{1}.json', matrix.db, matrix.index) || '' }}
           # The impact map is built on mariadb only, so postgres always runs the full suite.
           SELECTED_TESTS: ${{ matrix.db == 'mariadb' && needs.checkrun.outputs.tests || '' }}
+
+      - name: Summarise resource use
+        # DIAGNOSTIC
+        if: always()
+        run: |
+          pkill vmstat || true
+          pkill -f MemAvailable || true
+          pkill -f "docker stats" || true
+          python3 apps/frappe/.github/helper/resource_diag.py "$DIAG_DIR" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload resource data
+        # DIAGNOSTIC
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: resource-diag-${{ needs.checkrun.outputs.shard_total || 2 }}x${{ env.WORKERS }}-shard${{ matrix.index }}
+          path: resource-diag/
 
       - name: Upload coverage data
         uses: actions/upload-artifact@v7
@@ -198,7 +249,8 @@ jobs:
   migrate:
     name: Migration
     needs: checkrun
-    if: ${{ needs.checkrun.outputs.build == 'strawberry' }}
+    # DIAGNOSTIC: layout runs skip migration.
+    if: ${{ needs.checkrun.outputs.build == 'strawberry' && !inputs.shards }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -303,7 +355,8 @@ jobs:
   coverage:
     name: Coverage Wrap Up
     needs: [test, checkrun]
-    if: ${{ needs.checkrun.outputs.build == 'strawberry' }}
+    # DIAGNOSTIC: layout runs skip the coverage upload.
+    if: ${{ needs.checkrun.outputs.build == 'strawberry' && !inputs.shards }}
     runs-on: ubuntu-latest
     steps:
       - name: Clone
