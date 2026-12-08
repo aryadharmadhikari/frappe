@@ -159,6 +159,8 @@ jobs:
           { echo "nproc=$(nproc)"; lscpu | grep -E '^Model name'; free -m; df -h "$GITHUB_WORKSPACE"; } | tee "$DIAG_DIR/runner.txt"
           nohup vmstat -n -t 5 > "$DIAG_DIR/vmstat.log" 2>&1 &
           nohup bash -c 'while sleep 5; do echo "$(date +%s) $(awk "/MemAvailable/ {print \$2}" /proc/meminfo)"; done' > "$DIAG_DIR/mem_available_kb.log" 2>&1 &
+          # DIAGNOSTIC: pings the bench's cache server so an outage gets a timestamp.
+          nohup bash -c 'while sleep 5; do echo "$(date +%s) $(redis-cli -p 13000 ping 2>&1 | head -1)"; done' > "$DIAG_DIR/redis_ping.log" 2>&1 &
           nohup bash -c 'while sleep 5; do docker stats --no-stream --format "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}" | sed "s/^/$(date +%s)\t/"; done' > "$DIAG_DIR/docker_stats.log" 2>&1 &
 
       - name: Run Tests
@@ -170,13 +172,18 @@ jobs:
             if [ "$worker" -gt 1 ]; then
               site="test_site_$worker"
             fi
-            SITE="$site" \
-            BUILD_NUMBER=$(( (SHARD - 1) * WORKERS + worker )) \
-            TOTAL_BUILDS=$(( SHARDS * WORKERS )) \
-            COVERAGE_FILE=".coverage.$worker" \
-            COVERAGE_OUTFILE="coverage-$worker.xml" \
-            IMPACT_MAP_OUTFILE="${IMPACT_MAP_OUTFILE:+${IMPACT_MAP_OUTFILE%.json}-$worker.json}" \
-              ../env/bin/python3 ../apps/frappe/.github/helper/ci.py &> "worker-$worker.log" &
+            # DIAGNOSTIC: every output line gets an epoch timestamp, so a crash can be matched to
+            # the test running at that moment. pipefail keeps the worker's exit status.
+            ( set -o pipefail
+              SITE="$site" \
+              BUILD_NUMBER=$(( (SHARD - 1) * WORKERS + worker )) \
+              TOTAL_BUILDS=$(( SHARDS * WORKERS )) \
+              COVERAGE_FILE=".coverage.$worker" \
+              COVERAGE_OUTFILE="coverage-$worker.xml" \
+              IMPACT_MAP_OUTFILE="${IMPACT_MAP_OUTFILE:+${IMPACT_MAP_OUTFILE%.json}-$worker.json}" \
+              PYTHONUNBUFFERED=1 \
+                ../env/bin/python3 ../apps/frappe/.github/helper/ci.py 2>&1 \
+                | perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } printf "%.3f %s", time, $_' ) > "worker-$worker.log" &
             pids+=($!)
             # DIAGNOSTIC: records how long each worker runs, to measure imbalance.
             ( pid=$!; t0=$(date +%s); while kill -0 "$pid" 2> /dev/null; do sleep 1; done
@@ -209,6 +216,11 @@ jobs:
           pkill vmstat || true
           pkill -f MemAvailable || true
           pkill -f "docker stats" || true
+          pkill -f "redis-cli -p 13000" || true
+          # DIAGNOSTIC: keep the evidence for a killed background worker: honcho's log, the
+          # worker's own logs, the timestamped test output and the kernel log.
+          cp bench_start.log logs/worker.log logs/worker.error.log sites/worker-*.log "$DIAG_DIR"/ 2> /dev/null || true
+          sudo dmesg -T > "$DIAG_DIR/dmesg.txt" 2>&1 || true
           python3 apps/frappe/.github/helper/resource_diag.py "$DIAG_DIR" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload resource data

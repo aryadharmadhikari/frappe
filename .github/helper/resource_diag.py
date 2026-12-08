@@ -21,6 +21,7 @@ class ShardDiagnostics:
 			"memory": self.memory(),
 			"containers": self.containers(),
 			"workers": self.workers(),
+			"crash": self.crash(),
 		}
 
 	def cpu(self) -> dict:
@@ -60,6 +61,27 @@ class ShardDiagnostics:
 			name: {"cpu_pct_mean": mean(values), "cpu_pct_p95": p95(values)} for name, values in cpu.items()
 		}
 
+	def crash(self) -> dict:
+		"""If the bench's cache server went down: when, what honcho saw, and what each test
+		worker printed just before."""
+		failed = [int(line.split()[0]) for line in self.lines("redis_ping.log") if "PONG" not in line]
+		honcho = [line for line in self.lines("bench_start.log") if "system" in line and "stopped" in line]
+		kernel = [
+			line
+			for line in self.lines("dmesg.txt")
+			if any(k in line for k in ("Killed process", "oom", "segfault"))
+		]
+		if not failed and not honcho:
+			return {}
+		at = failed[0] if failed else None
+		before = {}
+		for path in sorted(self.folder.glob("worker-*.log")):
+			lines = [line for line in path.read_text(errors="replace").splitlines() if line[:1].isdigit()]
+			if at:
+				lines = [line for line in lines if float(line.split(" ", 1)[0]) <= at]
+			before[path.stem] = [line.split(" ", 1)[-1][:160] for line in lines[-6:]]
+		return {"cache_down_at": at, "honcho": honcho, "kernel": kernel, "last_output": before}
+
 	def workers(self) -> list[dict]:
 		rows = [line.split("\t")[:2] for line in self.lines("workers.tsv")]
 		return sorted(
@@ -93,6 +115,17 @@ def to_markdown(summary: dict) -> str:
 	out += [f"| {k} | {v} |" for k, v in {**summary["cpu"], **summary["memory"]}.items()]
 	out += ["", "| container | CPU % mean | CPU % p95 |", "|---|---|---|"]
 	out += [f"| {n} | {c['cpu_pct_mean']} | {c['cpu_pct_p95']} |" for n, c in summary["containers"].items()]
+	if crash := summary["crash"]:
+		out += [
+			"",
+			"### Cache server went down",
+			"",
+			f"First failed ping (epoch): {crash['cache_down_at']}",
+			"",
+		]
+		out += ["```", *crash["honcho"], *crash["kernel"], "```"]
+		for worker, lines in crash["last_output"].items():
+			out += ["", f"Last output of {worker} before the outage:", "```", *lines, "```"]
 	out += ["", "| worker | minutes |", "|---|---|"]
 	out += [f"| {w['worker']} | {w['minutes']} |" for w in summary["workers"]]
 	return "\n".join(out)
