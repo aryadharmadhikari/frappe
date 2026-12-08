@@ -20,6 +20,7 @@ class ShardDiagnostics:
 			"cpu": self.cpu(),
 			"memory": self.memory(),
 			"containers": self.containers(),
+			"redis": self.redis(),
 			"workers": self.workers(),
 		}
 
@@ -60,6 +61,18 @@ class ShardDiagnostics:
 			name: {"cpu_pct_mean": mean(values), "cpu_pct_p95": p95(values)} for name, values in cpu.items()
 		}
 
+	def redis(self) -> dict:
+		"""Per cache port: pings sent, failed pings, and when failures started."""
+		ports = {}
+		for line in self.lines("redis_ping.log"):
+			ts, port, *reply = line.split()
+			p = ports.setdefault(port, {"pings": 0, "failed": 0, "first_failure": None})
+			p["pings"] += 1
+			if reply[:1] != ["PONG"]:
+				p["failed"] += 1
+				p["first_failure"] = p["first_failure"] or int(ts)
+		return ports
+
 	def workers(self) -> list[dict]:
 		rows = [line.split("\t")[:2] for line in self.lines("workers.tsv")]
 		return sorted(
@@ -93,6 +106,11 @@ def to_markdown(summary: dict) -> str:
 	out += [f"| {k} | {v} |" for k, v in {**summary["cpu"], **summary["memory"]}.items()]
 	out += ["", "| container | CPU % mean | CPU % p95 |", "|---|---|---|"]
 	out += [f"| {n} | {c['cpu_pct_mean']} | {c['cpu_pct_p95']} |" for n, c in summary["containers"].items()]
+	out += ["", "| cache port | pings | failed | first failure (epoch) |", "|---|---|---|---|"]
+	out += [
+		f"| {p} | {r['pings']} | {r['failed']} | {r['first_failure'] or ''} |"
+		for p, r in summary["redis"].items()
+	]
 	out += ["", "| worker | minutes |", "|---|---|"]
 	out += [f"| {w['worker']} | {w['minutes']} |" for w in summary["workers"]]
 	return "\n".join(out)
