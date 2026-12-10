@@ -1,0 +1,135 @@
+name: Pilot Setup Experiment
+run-name: "Pilot setup · tests=${{ inputs.tests }} ${{ inputs.label }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: "smoke: 5 modules; full: whole suite on 2 shards; none: setup only"
+        type: choice
+        options: [smoke, full, none]
+        default: smoke
+      label:
+        description: "Free text shown in the run name"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Pilot (MariaDB, ${{ matrix.index }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJson(inputs.tests == 'full' && '[1, 2]' || '[1]') }}
+    env:
+      NODE_ENV: production
+      PYTHONWARNINGS: "module,ignore:::babel.messages.extract"
+      DB_ROOT_PASSWORD: db_root
+      WORKERS: 2
+      PILOT_SHA: 659a46fa6a61457f36ff2f1f96d99118f4fed9f0
+      PILOT_HOME: /home/runner/pilot
+      FRAPPE_SRC: ${{ github.workspace }}/frappe-src
+      FRAPPE_TEST_WEB_SERVER: 1
+      FRAPPE_TEST_BACKGROUND_WORKER: 1
+
+    steps:
+      - name: Start MariaDB and SMTP in the background
+        run: |
+          date +%s%N > "$RUNNER_TEMP/job_start"
+          (docker run -d --name mariadb -p 3306:3306 \
+            --tmpfs /var/lib/mysql:rw,noexec,nosuid,size=2g \
+            -e MARIADB_ROOT_PASSWORD="$DB_ROOT_PASSWORD" \
+            mariadb:11.8 \
+            --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci \
+            --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 \
+            > "$RUNNER_TEMP/mariadb.log" 2>&1 &)
+          (docker run -d --name smtp -p 2525:25 rnwood/smtp4dev:3.7.1 > "$RUNNER_TEMP/smtp.log" 2>&1 &)
+
+      - uses: actions/checkout@v7
+        with:
+          path: frappe-src
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: frappe-src/pyproject.toml
+
+      - name: Set up Pilot bench
+        run: |
+          echo "$PILOT_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$PILOT_HOME/bin:$PATH"
+          bash frappe-src/.github/helper/pilot_setup.sh
+
+      - name: Setup timings
+        if: always()
+        run: |
+          now=$(date +%s%N)
+          start=$(cat "$RUNNER_TEMP/job_start")
+          {
+            echo "### Pilot setup, shard ${{ matrix.index }}"
+            echo "| Phase | Seconds |"
+            echo "| --- | ---: |"
+            awk -F'\t' '{printf "| %s | %.1f |\n", $1, $2/1000}' "$RUNNER_TEMP/timings.tsv" 2>/dev/null || true
+            printf '| **First step to tests** | **%.1f** |\n' "$(echo "($now - $start)/1000000000" | bc -l)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - name: Run Tests
+        if: ${{ inputs.tests != 'none' }}
+        working-directory: /home/runner/pilot/benches/ci/sites
+        run: |
+          pids=()
+          for worker in $(seq 1 "$WORKERS"); do
+            site="test_site"
+            if [ "$worker" -gt 1 ]; then
+              site="test_site_$worker"
+            fi
+            SITE="$site" \
+            BUILD_NUMBER=$(( (SHARD - 1) * WORKERS + worker )) \
+            TOTAL_BUILDS=$(( SHARDS * WORKERS )) \
+            COVERAGE_FILE=".coverage.$worker" \
+            COVERAGE_OUTFILE="coverage-$worker.xml" \
+              ../env/bin/python3 ../apps/frappe/.github/helper/ci.py &> "worker-$worker.log" &
+            pids+=($!)
+          done
+
+          status=0
+          for worker in $(seq 1 "$WORKERS"); do
+            wait "${pids[$((worker - 1))]}" || status=1
+            echo "::group::Worker $worker"
+            cat "worker-$worker.log"
+            echo "::endgroup::"
+          done
+          exit $status
+        env:
+          DB: mariadb
+          CAPTURE_COVERAGE: true
+          SHARD: ${{ matrix.index }}
+          SHARDS: ${{ inputs.tests == 'full' && 2 || 1 }}
+          SELECTED_TESTS: >-
+            ${{ inputs.tests == 'smoke' && 'frappe/tests/test_api.py frappe/commands/test_commands.py frappe/core/doctype/rq_job/test_rq_job.py frappe/tests/test_pdf.py frappe/core/doctype/user/test_user.py' || '' }}
+
+      - name: Show bench output
+        if: always()
+        run: |
+          cat bench_start.log 2>/dev/null | tail -200 || true
+          cat "$RUNNER_TEMP/mariadb.log" "$RUNNER_TEMP/smtp.log" 2>/dev/null || true
+          for f in /home/runner/pilot/benches/ci/logs/*.log; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"
+            tail -100 "$f"
+            echo "::endgroup::"
+          done
