@@ -95,7 +95,12 @@ jobs:
         id: bench-cache
         uses: actions/cache/restore@v4
         with:
-          path: /home/runner/pilot
+          # Must list the same paths as the save step: they are part of the cache version
+          path: |
+            /home/runner/pilot
+            !/home/runner/pilot/benches/ci/sites/test_site*
+            !/home/runner/pilot/benches/ci/logs
+            !/home/runner/pilot/benches/ci/pids
           key: ${{ steps.keys.outputs.bench }}
 
       - name: Restore site snapshot
