@@ -69,11 +69,77 @@ jobs:
           enable-cache: true
           cache-dependency-glob: frappe-src/pyproject.toml
 
-      - name: Set up Pilot bench
+      - name: Compute cache keys
+        id: keys
+        working-directory: frappe-src
         run: |
+          # Same inputs as the built-assets cache in .github/actions/setup
+          assets=$({
+            git ls-files -s -- . ':!*.py' ':!*.md' ':!.github'
+            git ls-files -s -- frappe/bundler.py frappe/hooks.py frappe/commands/utils.py frappe/gettext frappe/studio
+          } | sha256sum | cut -c1-16)
+          deps=$(cat pyproject.toml .github/helper/pilot_setup.sh | sha256sum | cut -c1-12)
+          # Files that change what a fresh site contains
+          schema=$(git ls-files -s -- \
+            'frappe/*/doctype/*' 'frappe/*/workspace/*' 'frappe/*/report/*.json' 'frappe/*/print_format/*' \
+            'frappe/*/web_form/*' 'frappe/*/page/*' 'frappe/*/dashboard_chart/*' 'frappe/*/number_card/*' \
+            'frappe/*/module_onboarding/*' 'frappe/*/onboarding_step/*' 'frappe/*/custom_field/*' \
+            frappe/patches.txt frappe/patches frappe/hooks.py frappe/installer.py frappe/utils/install.py \
+            frappe/database frappe/model frappe/modules '*.sql' .github/helper/pilot_setup.sh \
+            | sha256sum | cut -c1-16)
+          python=$(python -c 'import platform; print(platform.python_version())')
+          echo "bench=pilot-bench-v1-${PILOT_SHA:0:10}-py$python-$deps-$assets" >> "$GITHUB_OUTPUT"
+          echo "site=pilot-site-v1-${PILOT_SHA:0:10}-py$python-$deps-$schema" >> "$GITHUB_OUTPUT"
+
+      - name: Restore bench cache
+        id: bench-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/pilot
+          key: ${{ steps.keys.outputs.bench }}
+
+      - name: Restore site snapshot
+        id: site-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.cache/pilot-site
+          key: ${{ steps.keys.outputs.site }}
+
+      # A cached bench skips pilot init, so it only needs the runtime binaries, not their dev packages
+      - name: Runtime packages
+        if: steps.bench-cache.outputs.cache-hit == 'true'
+        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: redis-server libmariadb3
+
+      - name: Set up Pilot bench
+        env:
+          BENCH_HIT: ${{ steps.bench-cache.outputs.cache-hit }}
+          SITE_HIT: ${{ steps.site-cache.outputs.cache-hit }}
+          SITE_SNAPSHOT: /home/runner/.cache/pilot-site
+        run: |
+          sudo ldconfig
           echo "$PILOT_HOME/bin" >> "$GITHUB_PATH"
           export PATH="$PILOT_HOME/bin:$PATH"
           bash frappe-src/.github/helper/pilot_setup.sh
+
+      - name: Save bench cache
+        if: steps.bench-cache.outputs.cache-hit != 'true' && env.BENCH_READY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /home/runner/pilot
+            !/home/runner/pilot/benches/ci/sites/test_site*
+            !/home/runner/pilot/benches/ci/logs
+            !/home/runner/pilot/benches/ci/pids
+          key: ${{ steps.keys.outputs.bench }}
+
+      - name: Save site snapshot
+        if: steps.site-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.cache/pilot-site
+          key: ${{ steps.keys.outputs.site }}
 
       - name: Setup timings
         if: always()

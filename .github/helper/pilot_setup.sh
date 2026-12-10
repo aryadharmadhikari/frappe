@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Set up a Pilot bench for the server tests and time each phase.
-# Inputs (env): FRAPPE_SRC, PILOT_SHA, PILOT_HOME, DB_ROOT_PASSWORD, WORKERS, RUNNER_TEMP.
+# Inputs (env): FRAPPE_SRC, PILOT_SHA, PILOT_HOME, DB_ROOT_PASSWORD, WORKERS, RUNNER_TEMP,
+# BENCH_HIT and SITE_HIT ("true" when the bench or site snapshot came from the cache),
+# SITE_SNAPSHOT (folder that holds the site snapshot).
 set -euo pipefail
 
 BENCH="$PILOT_HOME/benches/ci"
@@ -17,6 +19,10 @@ timed() {
 	end=$(date +%s%N)
 	printf '%s\t%d\n' "$name" $(((end - start) / 1000000)) >> "$TIMINGS"
 	return $status
+}
+
+sql() {
+	docker exec -i mariadb mariadb -u root -p"$DB_ROOT_PASSWORD" "$@"
 }
 
 install_system_packages() {
@@ -36,7 +42,6 @@ install_pilot() {
 	git init -q "$PILOT_HOME"
 	git -C "$PILOT_HOME" fetch -q --depth 1 https://github.com/frappe/pilot "$PILOT_SHA"
 	git -C "$PILOT_HOME" checkout -q FETCH_HEAD
-	pilot --version || true
 }
 
 write_bench_config() {
@@ -77,14 +82,17 @@ write_bench_config() {
 }
 
 wait_for_database() {
-	timeout 90 bash -c "until mariadb-admin ping -h 127.0.0.1 -u root -p'$DB_ROOT_PASSWORD' --silent; do sleep 1; done"
+	timeout 90 bash -c "until docker exec mariadb mariadb-admin ping -u root -p'$DB_ROOT_PASSWORD' --silent 2> /dev/null; do sleep 0.5; done"
 }
 
 install_test_requirements() {
 	uv pip install --quiet --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe[test]"
 	# test_commands runs `bench --site ...`; the bench CLI looks for config/pids to find the bench.
-	uv tool install --quiet frappe-bench
 	mkdir -p "$BENCH/config/pids"
+}
+
+install_bench_cli() {
+	uv tool install --quiet frappe-bench
 }
 
 configure_sites() {
@@ -95,8 +103,14 @@ configure_sites() {
 	mv "$common.tmp" "$common"
 }
 
+# The cached bench was built from another commit: move its frappe checkout to this one.
+update_frappe_checkout() {
+	git -C "$BENCH/apps/frappe" fetch -q --depth 1 "$FRAPPE_SRC" HEAD
+	git -C "$BENCH/apps/frappe" checkout -q -f FETCH_HEAD
+	git -C "$BENCH/apps/frappe" clean -q -fd
+}
+
 create_site() {
-	echo "127.0.0.1 test_site" | sudo tee -a /etc/hosts > /dev/null
 	pilot -b ci frappe new-site test_site \
 		--db-type mariadb \
 		--db-host 127.0.0.1 \
@@ -120,40 +134,72 @@ create_site() {
 	mv "$config.tmp" "$config"
 }
 
-create_worker_sites() {
-	[ "$WORKERS" -gt 1 ] || return 0
-	local dump="$RUNNER_TEMP/test_site.sql.gz"
-	pilot -b ci frappe --site test_site backup --backup-path-db "$dump"
-	for worker in $(seq 2 "$WORKERS"); do
-		local site="test_site_$worker"
+save_site_snapshot() {
+	rm -rf "$SITE_SNAPSHOT"
+	mkdir -p "$SITE_SNAPSHOT"
+	docker exec mariadb mariadb-dump -u root -p"$DB_ROOT_PASSWORD" --single-transaction --hex-blob test_frappe > "$SITE_SNAPSHOT/dump.sql"
+	cp -a "$BENCH/sites/test_site" "$SITE_SNAPSHOT/site"
+	sql -e "DROP DATABASE test_frappe"
+	rm -rf "$BENCH/sites/test_site"
+}
+
+# Load the snapshot into one database per test worker, in parallel.
+restore_sites() {
+	local pids=() status=0
+	for worker in $(seq 1 "$WORKERS"); do
+		local site=test_site db=test_frappe
+		if [ "$worker" -gt 1 ]; then
+			site="test_site_$worker"
+			db="test_frappe_$worker"
+		fi
+		(
+			sql <<-SQL
+				CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+				CREATE USER IF NOT EXISTS '$db'@'%' IDENTIFIED BY 'test_frappe';
+				GRANT ALL ON \`$db\`.* TO '$db'@'%';
+			SQL
+			sql "$db" < "$SITE_SNAPSHOT/dump.sql"
+			cp -a "$SITE_SNAPSHOT/site" "$BENCH/sites/$site"
+			jq --arg db "$db" --arg host "http://$site:8000" \
+				'. + {db_name: $db, db_user: $db, db_password: "test_frappe", host_name: $host}' \
+				"$SITE_SNAPSHOT/site/site_config.json" > "$BENCH/sites/$site/site_config.json"
+		) &
+		pids+=($!)
 		echo "127.0.0.1 $site" | sudo tee -a /etc/hosts > /dev/null
-		pilot -b ci frappe new-site "$site" \
-			--db-type mariadb \
-			--db-host 127.0.0.1 \
-			--db-name "test_frappe_$worker" \
-			--db-password test_frappe \
-			--db-root-username root \
-			--db-root-password "$DB_ROOT_PASSWORD" \
-			--source-sql "$dump"
-		jq -s --arg host "http://$site:8000" '.[1] + .[0] + {host_name: $host}' \
-			"$BENCH/sites/$site/site_config.json" "$BENCH/sites/test_site/site_config.json" > "$RUNNER_TEMP/site_config.json"
-		mv "$RUNNER_TEMP/site_config.json" "$BENCH/sites/$site/site_config.json"
 	done
+	for pid in "${pids[@]}"; do
+		wait "$pid" || status=1
+	done
+	return $status
 }
 
 start_bench() {
 	pilot -b ci start > "$GITHUB_WORKSPACE/bench_start.log" 2>&1 &
-	timeout 120 bash -c 'until curl -fsS -o /dev/null http://test_site:8000/api/method/ping; do sleep 1; done'
+	timeout 120 bash -c 'until curl -fsS -o /dev/null http://test_site:8000/api/method/ping; do sleep 0.5; done'
 }
 
-timed "System packages" install_system_packages
-timed "Install Pilot" install_pilot
-timed "Write bench.toml" write_bench_config
+if [ "${BENCH_HIT:-}" = "true" ]; then
+	timed "Write bench.toml" write_bench_config
+	timed "Update frappe checkout" update_frappe_checkout
+	timed "bench CLI" install_bench_cli
+else
+	timed "System packages" install_system_packages
+	timed "Install Pilot" install_pilot
+	timed "Write bench.toml" write_bench_config
+	timed "Wait for MariaDB" wait_for_database
+	timed "pilot init" pilot -b ci init --skip-frontend
+	timed "Test requirements" install_test_requirements
+	timed "bench CLI" install_bench_cli
+	timed "Chromium" pilot -b ci frappe setup-chrome
+	timed "common_site_config" configure_sites
+	echo "BENCH_READY=true" >> "$GITHUB_ENV"
+fi
+
+if [ "${SITE_HIT:-}" != "true" ] || [ ! -f "$SITE_SNAPSHOT/dump.sql" ]; then
+	timed "Wait for MariaDB" wait_for_database
+	timed "new-site test_site" create_site
+	timed "Save site snapshot" save_site_snapshot
+fi
 timed "Wait for MariaDB" wait_for_database
-timed "pilot init" pilot -b ci init --skip-frontend
-timed "Test requirements + bench CLI" install_test_requirements
-timed "Chromium" pilot -b ci frappe setup-chrome
-timed "common_site_config" configure_sites
-timed "new-site test_site" create_site
-timed "Worker sites" create_worker_sites
+timed "Restore sites" restore_sites
 timed "pilot start" start_bench
