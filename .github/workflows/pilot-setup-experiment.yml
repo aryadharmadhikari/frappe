@@ -64,11 +64,6 @@ jobs:
         with:
           node-version: 24
 
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          cache-dependency-glob: frappe-src/pyproject.toml
-
       - name: Compute cache keys
         id: keys
         working-directory: frappe-src
@@ -110,12 +105,18 @@ jobs:
           path: /home/runner/.cache/pilot-site
           key: ${{ steps.keys.outputs.site }}
 
+      - uses: astral-sh/setup-uv@v6
+        if: steps.bench-cache.outputs.cache-hit != 'true'
+        with:
+          enable-cache: true
+          cache-dependency-glob: frappe-src/pyproject.toml
+
       # A cached bench skips pilot init, so it only needs the runtime binaries, not their dev packages
       - name: Runtime packages
         if: steps.bench-cache.outputs.cache-hit == 'true'
         uses: awalsh128/cache-apt-pkgs-action@v1.6.3
         with:
-          packages: redis-server libmariadb3
+          packages: redis-server libmariadb3 mariadb-client
 
       - name: Set up Pilot bench
         env:

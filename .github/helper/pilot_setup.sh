@@ -91,8 +91,16 @@ install_test_requirements() {
 	mkdir -p "$BENCH/config/pids"
 }
 
+# Kept inside PILOT_HOME so the bench cache carries it and a warm run needs no uv.
 install_bench_cli() {
-	uv tool install --quiet frappe-bench
+	uv venv --quiet "$PILOT_HOME/tools/bench"
+	uv pip install --quiet --python "$PILOT_HOME/tools/bench/bin/python" frappe-bench
+	ln -sf "$PILOT_HOME/tools/bench/bin/bench" "$PILOT_HOME/bin/bench"
+}
+
+report_cache_size() {
+	du -sh "$PILOT_HOME" "$BENCH/env" "$BENCH/apps/frappe" "$BENCH/apps/frappe/.git" "$BENCH/chromium" "$BENCH/sites/assets" 2> /dev/null || true
+	du -sh "$BENCH/apps/frappe"/node_modules "$BENCH/apps/frappe"/*/node_modules "$BENCH/apps/frappe"/*/*/node_modules 2> /dev/null | sort -rh | head -8 || true
 }
 
 configure_sites() {
@@ -181,7 +189,7 @@ start_bench() {
 if [ "${BENCH_HIT:-}" = "true" ]; then
 	timed "Write bench.toml" write_bench_config
 	timed "Update frappe checkout" update_frappe_checkout
-	timed "bench CLI" install_bench_cli
+	report_cache_size
 else
 	timed "System packages" install_system_packages
 	timed "Install Pilot" install_pilot
