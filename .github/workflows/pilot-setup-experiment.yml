@@ -1,7 +1,9 @@
 name: Pilot Setup Experiment
-run-name: "Pilot setup · tests=${{ inputs.tests }} ${{ inputs.label }}"
+run-name: "Pilot setup · tests=${{ inputs.tests || 'smoke' }} ${{ inputs.label }}"
 
 on:
+  push:
+    branches: [ci/pilot-setup]
   workflow_dispatch:
     inputs:
       tests:
@@ -25,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        index: ${{ fromJson(inputs.tests == 'full' && '[1, 2]' || '[1]') }}
+        index: ${{ fromJson((inputs.tests || 'smoke') == 'full' && '[1, 2]' || '[1]') }}
     env:
       NODE_ENV: production
       PYTHONWARNINGS: "module,ignore:::babel.messages.extract"
@@ -88,7 +90,7 @@ jobs:
           cat "$GITHUB_STEP_SUMMARY"
 
       - name: Run Tests
-        if: ${{ inputs.tests != 'none' }}
+        if: ${{ (inputs.tests || 'smoke') != 'none' }}
         working-directory: /home/runner/pilot/benches/ci/sites
         run: |
           pids=()
@@ -118,9 +120,9 @@ jobs:
           DB: mariadb
           CAPTURE_COVERAGE: true
           SHARD: ${{ matrix.index }}
-          SHARDS: ${{ inputs.tests == 'full' && 2 || 1 }}
+          SHARDS: ${{ (inputs.tests || 'smoke') == 'full' && 2 || 1 }}
           SELECTED_TESTS: >-
-            ${{ inputs.tests == 'smoke' && 'frappe/tests/test_api.py frappe/commands/test_commands.py frappe/core/doctype/rq_job/test_rq_job.py frappe/tests/test_pdf.py frappe/core/doctype/user/test_user.py' || '' }}
+            ${{ (inputs.tests || 'smoke') == 'smoke' && 'frappe/tests/test_api.py frappe/commands/test_commands.py frappe/core/doctype/rq_job/test_rq_job.py frappe/tests/test_pdf.py frappe/core/doctype/user/test_user.py' || '' }}
 
       - name: Show bench output
         if: always()
