@@ -14,15 +14,20 @@ timed() {
 	local start end status=0
 	start=$(date +%s%N)
 	echo "::group::$name"
-	"$@" || status=$?
+	# A subshell outside `||`, so `set -e` still stops the phase at its first failure
+	set +e
+	("$@")
+	status=$?
+	set -e
 	echo "::endgroup::"
 	end=$(date +%s%N)
 	printf '%s\t%d\n' "$name" $(((end - start) / 1000000)) >> "$TIMINGS"
 	return $status
 }
 
+# Over TCP: while the image initialises it runs a temporary server on the socket only.
 sql() {
-	docker exec -i mariadb mariadb -u root -p"$DB_ROOT_PASSWORD" "$@"
+	docker exec -i mariadb mariadb --protocol=TCP -h 127.0.0.1 -u root -p"$DB_ROOT_PASSWORD" "$@"
 }
 
 install_system_packages() {
@@ -81,8 +86,13 @@ write_bench_config() {
 	EOF
 }
 
+# mariadb-admin ping succeeds even when the login is refused, so log in for real.
 wait_for_database() {
-	timeout 90 bash -c "until docker exec mariadb mariadb-admin ping -u root -p'$DB_ROOT_PASSWORD' --silent 2> /dev/null; do sleep 0.5; done"
+	local deadline=$((SECONDS + 90))
+	until sql -e "SELECT 1" > /dev/null 2>&1; do
+		[ $SECONDS -lt $deadline ] || return 1
+		sleep 0.5
+	done
 }
 
 install_test_requirements() {
