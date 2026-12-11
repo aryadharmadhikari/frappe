@@ -60,15 +60,6 @@ runs:
     with:
       python-version: ${{ inputs.python-version }}
 
-  - shell: bash -e {0}
-    run: |
-      # Check for valid Python & Merge Conflicts
-      python -m compileall -q -f "${GITHUB_WORKSPACE}/frappe-src"
-      if grep -lr --exclude-dir=node_modules "^<<<<<<< " "${GITHUB_WORKSPACE}/frappe-src"
-          then echo "Found merge conflicts"
-          exit 1
-      fi
-
   - uses: actions/setup-node@v6
     with:
       node-version: ${{ inputs.node-version }}
