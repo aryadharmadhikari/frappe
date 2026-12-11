@@ -50,10 +50,9 @@ runs:
       git config --global init.defaultBranch main
       git config --global advice.detachedHead false
 
-  - name: Clone
-    uses: actions/checkout@v6
-    with:
-      path: frappe-src
+  # The calling workflow must check out the repository to load this action,
+  # so the workspace already holds the commit under test. bench init clones
+  # frappe from it.
 
   - name: Setup Python
     uses: actions/setup-python@v6
@@ -73,7 +72,7 @@ runs:
     uses: actions/cache/restore@v4
     with:
       path: ${{ steps.yarn-cache.outputs.dir }}
-      key: yarn-${{ runner.os }}-${{ hashFiles('frappe-src/yarn.lock', 'frappe-src/studio/frontend/yarn.lock', 'frappe-src/flow/yarn.lock') }}
+      key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock', 'studio/frontend/yarn.lock', 'flow/yarn.lock') }}
       restore-keys: |
         yarn-${{ runner.os }}-
 
@@ -132,7 +131,7 @@ runs:
       start_time=$(date +%s)
       bench init ${GITHUB_WORKSPACE} \
         --ignore-exist \
-        --frappe-path "${GITHUB_WORKSPACE}/frappe-src" \
+        --frappe-path "${GITHUB_WORKSPACE}" \
         --skip-assets \
         --no-backups \
         --python "$(which python)"
@@ -201,7 +200,7 @@ runs:
     uses: actions/cache/restore@v4
     with:
       path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
-      key: island-toolchain-${{ runner.os }}-node${{ inputs.node-version }}-${{ hashFiles('frappe-src/island-toolchain/yarn.lock') }}
+      key: island-toolchain-${{ runner.os }}-node${{ inputs.node-version }}-${{ hashFiles('island-toolchain/yarn.lock') }}
 
   - shell: bash -e {0}
     run: |
