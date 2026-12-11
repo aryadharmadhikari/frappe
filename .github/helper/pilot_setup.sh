@@ -98,11 +98,6 @@ install_bench_cli() {
 	ln -sf "$PILOT_HOME/tools/bench/bin/bench" "$PILOT_HOME/bin/bench"
 }
 
-report_cache_size() {
-	du -sh "$PILOT_HOME" "$BENCH/env" "$BENCH/apps/frappe" "$BENCH/apps/frappe/.git" "$BENCH/chromium" "$BENCH/sites/assets" 2> /dev/null || true
-	du -sh "$BENCH/apps/frappe"/node_modules "$BENCH/apps/frappe"/*/node_modules "$BENCH/apps/frappe"/*/*/node_modules 2> /dev/null | sort -rh | head -8 || true
-}
-
 configure_sites() {
 	local common="$BENCH/sites/common_site_config.json"
 	jq --arg pw "$DB_ROOT_PASSWORD" \
@@ -183,13 +178,15 @@ restore_sites() {
 
 start_bench() {
 	pilot -b ci start > "$GITHUB_WORKSPACE/bench_start.log" 2>&1 &
-	timeout 120 bash -c 'until curl -fsS -o /dev/null http://test_site:8000/api/method/ping; do sleep 0.5; done'
+}
+
+wait_for_web() {
+	timeout 120 bash -c 'until curl -fsS -o /dev/null http://test_site:8000/api/method/ping; do sleep 0.25; done'
 }
 
 if [ "${BENCH_HIT:-}" = "true" ]; then
 	timed "Write bench.toml" write_bench_config
 	timed "Update frappe checkout" update_frappe_checkout
-	report_cache_size
 else
 	timed "System packages" install_system_packages
 	timed "Install Pilot" install_pilot
@@ -208,6 +205,8 @@ if [ "${SITE_HIT:-}" != "true" ] || [ ! -f "$SITE_SNAPSHOT/dump.sql" ]; then
 	timed "new-site test_site" create_site
 	timed "Save site snapshot" save_site_snapshot
 fi
+# The processes do not need the sites to start, so start them while the sites load.
+timed "pilot start" start_bench
 timed "Wait for MariaDB" wait_for_database
 timed "Restore sites" restore_sites
-timed "pilot start" start_bench
+timed "Wait for web" wait_for_web

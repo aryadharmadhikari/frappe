@@ -52,17 +52,18 @@ jobs:
             > "$RUNNER_TEMP/mariadb.log" 2>&1 &)
           (docker run -d --name smtp -p 2525:25 rnwood/smtp4dev:3.7.1 > "$RUNNER_TEMP/smtp.log" 2>&1 &)
 
-      - uses: actions/checkout@v7
-        with:
-          path: frappe-src
+      - parallel:
+          - uses: actions/checkout@v7
+            with:
+              path: frappe-src
 
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
+          - uses: actions/setup-python@v6
+            with:
+              python-version: "3.14"
 
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
+          - uses: actions/setup-node@v6
+            with:
+              node-version: 24
 
       - name: Compute cache keys
         id: keys
@@ -86,37 +87,37 @@ jobs:
           echo "bench=pilot-bench-v1-${PILOT_SHA:0:10}-py$python-$deps-$assets" >> "$GITHUB_OUTPUT"
           echo "site=pilot-site-v1-${PILOT_SHA:0:10}-py$python-$deps-$schema" >> "$GITHUB_OUTPUT"
 
-      - name: Restore bench cache
-        id: bench-cache
-        uses: actions/cache/restore@v4
-        with:
-          # Must list the same paths as the save step: they are part of the cache version
-          path: |
-            /home/runner/pilot
-            !/home/runner/pilot/benches/ci/sites/test_site*
-            !/home/runner/pilot/benches/ci/logs
-            !/home/runner/pilot/benches/ci/pids
-          key: ${{ steps.keys.outputs.bench }}
+      - parallel:
+          - name: Restore bench cache
+            id: bench-cache
+            uses: actions/cache/restore@v4
+            with:
+              # Must list the same paths as the save step: they are part of the cache version
+              path: |
+                /home/runner/pilot
+                !/home/runner/pilot/benches/ci/sites/test_site*
+                !/home/runner/pilot/benches/ci/logs
+                !/home/runner/pilot/benches/ci/pids
+              key: ${{ steps.keys.outputs.bench }}
 
-      - name: Restore site snapshot
-        id: site-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: /home/runner/.cache/pilot-site
-          key: ${{ steps.keys.outputs.site }}
+          - name: Restore site snapshot
+            id: site-cache
+            uses: actions/cache/restore@v4
+            with:
+              path: /home/runner/.cache/pilot-site
+              key: ${{ steps.keys.outputs.site }}
+
+          # Runtime binaries for a cached bench; a cold bench installs their dev packages with apt anyway
+          - name: Runtime packages
+            uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+            with:
+              packages: redis-server libmariadb3 mariadb-client
 
       - uses: astral-sh/setup-uv@v6
         if: steps.bench-cache.outputs.cache-hit != 'true'
         with:
           enable-cache: true
           cache-dependency-glob: frappe-src/pyproject.toml
-
-      # A cached bench skips pilot init, so it only needs the runtime binaries, not their dev packages
-      - name: Runtime packages
-        if: steps.bench-cache.outputs.cache-hit == 'true'
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: redis-server libmariadb3 mariadb-client
 
       - name: Set up Pilot bench
         env:
