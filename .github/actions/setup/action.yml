@@ -271,9 +271,11 @@ runs:
 
       # The database service has no health check, so the runner does not hold
       # every step until it is up. The site is the first thing that needs it.
+      # MariaDB must accept a real login: mariadb-admin ping also succeeds
+      # while the image's temporary init server still refuses logins.
       db_ready() {
         case "$DB" in
-          mariadb) mariadb-admin ping -h 127.0.0.1 -u "$DB_ROOT_USER" -p"$DB_ROOT_PWD" --silent &> /dev/null ;;
+          mariadb) mariadb -h 127.0.0.1 -u "$DB_ROOT_USER" -p"$DB_ROOT_PWD" -e "SELECT 1" &> /dev/null ;;
           postgres) pg_isready -h 127.0.0.1 -q ;;
           *) true ;;
         esac
