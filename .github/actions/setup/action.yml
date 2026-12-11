@@ -269,6 +269,24 @@ runs:
         DB_ROOT_PWD="${{ inputs.db-root-password }}"
       fi
 
+      # The database service has no health check, so the runner does not hold
+      # every step until it is up. The site is the first thing that needs it.
+      db_ready() {
+        case "$DB" in
+          mariadb) mariadb-admin ping -h 127.0.0.1 -u "$DB_ROOT_USER" -p"$DB_ROOT_PWD" --silent &> /dev/null ;;
+          postgres) pg_isready -h 127.0.0.1 -q ;;
+          *) true ;;
+        esac
+      }
+      for attempt in $(seq 1 120); do
+        db_ready && break
+        if [ "$attempt" == 120 ]; then
+          echo "The $DB service did not accept connections within 120 seconds"
+          exit 1
+        fi
+        sleep 1
+      done
+
       # Reduce durability for CI speed — the DB is ephemeral, so trading crash
       # safety for fewer fsyncs is free. innodb_flush_log_at_trx_commit=0 flushes
       # the redo log once per second instead of on every commit.
