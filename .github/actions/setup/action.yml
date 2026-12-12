@@ -39,6 +39,10 @@ inputs:
     default: mariadb
   db-root-password:
     required: true
+  toolchain-ready:
+    required: false
+    description: 'The job has already set up Python, Node, the yarn cache, uv, the bench CLI and the system packages'
+    default: false
 
 runs:
   using: "composite"
@@ -56,6 +60,7 @@ runs:
       path: frappe-src
 
   - name: Setup Python
+    if: ${{ inputs.toolchain-ready != 'true' }}
     uses: actions/setup-python@v6
     with:
       python-version: ${{ inputs.python-version }}
@@ -70,15 +75,18 @@ runs:
       fi
 
   - uses: actions/setup-node@v6
+    if: ${{ inputs.toolchain-ready != 'true' }}
     with:
       node-version: ${{ inputs.node-version }}
 
   - id: yarn-cache
+    if: ${{ inputs.toolchain-ready != 'true' }}
     shell: bash -e {0}
     run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
 
   - name: Restore yarn cache
     id: yarn-cache-restore
+    if: ${{ inputs.toolchain-ready != 'true' }}
     uses: actions/cache/restore@v4
     with:
       path: ${{ steps.yarn-cache.outputs.dir }}
@@ -87,10 +95,12 @@ runs:
         yarn-${{ runner.os }}-
 
   - id: os-release
+    if: ${{ inputs.toolchain-ready != 'true' }}
     shell: bash -e {0}
     run: echo "version=$(lsb_release -rs)" >> "$GITHUB_OUTPUT"
 
   - uses: astral-sh/setup-uv@v6
+    if: ${{ inputs.toolchain-ready != 'true' }}
     with:
       enable-cache: true
       save-cache: ${{ github.ref == 'refs/heads/develop' }}
@@ -100,6 +110,7 @@ runs:
         **/requirements*.txt
 
   - shell: bash -e {0}
+    if: ${{ inputs.toolchain-ready != 'true' }}
     run: |
       # Add the PostgreSQL apt repository
       # The apt cache action resolves package versions from the local package
@@ -113,14 +124,17 @@ runs:
   # the mariadb server runs as a service container; the client tools come
   # from ubuntu's archives so CI does not depend on mariadb.com mirrors
   - shell: bash -e {0}
+    if: ${{ inputs.toolchain-ready != 'true' }}
     run: echo "APT_PACKAGES=libcups2-dev redis-server mariadb-client libmariadb-dev postgresql-client-18 libpq-dev" >> $GITHUB_ENV
 
   - name: Install System Dependencies
+    if: ${{ inputs.toolchain-ready != 'true' }}
     uses: awalsh128/cache-apt-pkgs-action@v1.6.3
     with:
       packages: ${{ env.APT_PACKAGES }}
 
   - shell: bash -e {0}
+    if: ${{ inputs.toolchain-ready != 'true' }}
     run: |
       if ! command -v redis-server > /dev/null || ! command -v mariadb > /dev/null; then
         sudo apt-get update -qq
@@ -128,6 +142,7 @@ runs:
       fi
 
   - shell: bash -e {0}
+    if: ${{ inputs.toolchain-ready != 'true' }}
     run: |
       # Install bench tool
       # The cache restores files without running ldconfig.
@@ -361,7 +376,7 @@ runs:
       key: ${{ steps.built-assets.outputs.key }}
 
   - name: Save yarn cache
-    if: ${{ github.ref == 'refs/heads/develop' && inputs.build-assets == 'true' && steps.yarn-cache-restore.outputs.cache-hit != 'true' }}
+    if: ${{ github.ref == 'refs/heads/develop' && inputs.toolchain-ready != 'true' && inputs.build-assets == 'true' && steps.yarn-cache-restore.outputs.cache-hit != 'true' }}
     uses: actions/cache/save@v4
     with:
       path: ${{ steps.yarn-cache.outputs.dir }}

@@ -103,12 +103,62 @@ jobs:
             with:
               node-version: 24
 
-      # The setup action runs apt itself, so the list update must be done first.
-      # It also creates the site, so MariaDB must accept logins: this is the
-      # check the service container's health check ran.
-      - name: Wait for apt and the containers
-        wait: [apt-update, mariadb, smtp]
+      # Each chain below continues one of the six above. The uv and yarn
+      # caches are keyed on files in the checkout, so they start after it.
+      - id: os-release
+        run: echo "version=$(lsb_release -rs)" >> "$GITHUB_OUTPUT"
 
+      - id: uv
+        name: Restore uv cache
+        background: true
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/develop' }}
+          cache-suffix: ubuntu-${{ steps.os-release.outputs.version }}
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/requirements*.txt
+
+      - id: yarn-cache-dir
+        run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
+
+      - id: yarn-cache
+        name: Restore yarn cache
+        background: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.yarn-cache-dir.outputs.dir }}
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock', 'studio/frontend/yarn.lock', 'flow/yarn.lock') }}
+          restore-keys: |
+            yarn-${{ runner.os }}-
+
+      - name: Wait for apt-get update
+        wait: apt-update
+
+      # MariaDB jobs need no PostgreSQL packages, so the pgdg repository is not added.
+      - id: system
+        name: System packages
+        background: true
+        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+        with:
+          packages: libcups2-dev redis-server mariadb-client libmariadb-dev
+
+      - name: Wait for the chains and the containers
+        wait: [uv, yarn-cache, system, mariadb, smtp]
+
+      - name: Install bench CLI
+        run: |
+          # The apt cache can come back empty; install the packages then.
+          if ! command -v redis-server > /dev/null || ! command -v mariadb > /dev/null; then
+            sudo apt-get install -y -qq --fix-missing libcups2-dev redis-server mariadb-client libmariadb-dev
+          fi
+          # The apt cache restores files without running ldconfig.
+          sudo ldconfig
+          uv tool install frappe-bench
+
+      # The setup action creates the site, so MariaDB must accept logins: this
+      # is the check the service container's health check ran.
       - name: Wait for MariaDB
         run: |
           for attempt in $(seq 1 60); do
@@ -129,8 +179,16 @@ jobs:
           disable-socketio: true
           db-root-password: ${{ env.DB_ROOT_PASSWORD }}
           db: mariadb
+          toolchain-ready: true
         env:
           PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+
+      - name: Save yarn cache
+        if: ${{ github.ref == 'refs/heads/develop' && steps.yarn-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.yarn-cache-dir.outputs.dir }}
+          key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
 
       - name: Run Tests
         run: |
