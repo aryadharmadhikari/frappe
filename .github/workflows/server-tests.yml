@@ -70,9 +70,9 @@ jobs:
       matrix:
         index: ${{ fromJson(needs.checkrun.outputs.shards || '[1, 2]') }}
     steps:
-      # These six need nothing from each other, so they all start together.
-      # The containers and apt-get update run in the background: they take
-      # longer than the others, and nothing needs them until the setup action.
+      # These need nothing from each other, so they all start together. The
+      # containers and the system packages run in the background: they take
+      # longer than the others, and nothing needs them until bench init.
       - id: mariadb
         name: Start MariaDB
         background: true
@@ -89,10 +89,17 @@ jobs:
           docker run --detach --name smtp_server --publish 2525:25 --publish 3000:80 \
             rnwood/smtp4dev:3.7.1
 
-      - id: apt-update
-        name: Update apt package lists
+      # MariaDB jobs need no PostgreSQL packages, so the pgdg repository is not added.
+      - id: system
+        name: System packages
         background: true
-        run: sudo apt-get update -qq
+        run: |
+          start_time=$(date +%s)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libcups2-dev redis-server mariadb-client libmariadb-dev
+          end_time=$(date +%s)
+          echo -e "\033[33mSystem packages: $((end_time - start_time)) seconds\033[0m"
 
       - parallel:
           - uses: actions/checkout@v7
@@ -141,30 +148,10 @@ jobs:
             exit 1
           fi
 
-      - name: Wait for apt-get update
-        wait: apt-update
-
-      # MariaDB jobs need no PostgreSQL packages, so the pgdg repository is not added.
-      - id: system
-        name: System packages
-        background: true
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: libcups2-dev redis-server mariadb-client libmariadb-dev
-
       # bench init needs the system packages and uv, not the yarn cache:
       # it skips its yarn install, which the dependencies step runs later.
       - name: Wait for the system packages and uv
         wait: [system, uv]
-
-      - name: Check system packages
-        run: |
-          # The apt cache can come back empty; install the packages then.
-          if ! command -v redis-server > /dev/null || ! command -v mariadb > /dev/null; then
-            sudo apt-get install -y -qq --fix-missing libcups2-dev redis-server mariadb-client libmariadb-dev
-          fi
-          # The apt cache restores files without running ldconfig.
-          sudo ldconfig
 
       - name: Init Bench
         env:
