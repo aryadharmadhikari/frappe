@@ -105,20 +105,10 @@ jobs:
 
       # Each chain below continues one of the six above. The uv and yarn
       # caches are keyed on files in the checkout, so they start after it.
-      - id: os-release
-        run: echo "version=$(lsb_release -rs)" >> "$GITHUB_OUTPUT"
-
       - id: uv
-        name: Restore uv cache
+        name: uv and bench CLI
         background: true
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          save-cache: ${{ github.ref == 'refs/heads/develop' }}
-          cache-suffix: ubuntu-${{ steps.os-release.outputs.version }}
-          cache-dependency-glob: |
-            **/pyproject.toml
-            **/requirements*.txt
+        uses: ./.github/actions/uv-bench
 
       - id: yarn-cache-dir
         run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
@@ -147,7 +137,7 @@ jobs:
       - name: Wait for the chains and the containers
         wait: [uv, yarn-cache, system, mariadb, smtp]
 
-      - name: Install bench CLI
+      - name: Check system packages
         run: |
           # The apt cache can come back empty; install the packages then.
           if ! command -v redis-server > /dev/null || ! command -v mariadb > /dev/null; then
@@ -155,7 +145,6 @@ jobs:
           fi
           # The apt cache restores files without running ldconfig.
           sudo ldconfig
-          uv tool install frappe-bench
 
       # The setup action creates the site, so MariaDB must accept logins: this
       # is the check the service container's health check ran.
