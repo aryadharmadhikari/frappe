@@ -123,6 +123,24 @@ jobs:
           restore-keys: |
             yarn-${{ runner.os }}-
 
+      - name: Hosts and git config
+        run: |
+          echo "127.0.0.1 test_site" | sudo tee -a /etc/hosts
+          git config --global init.defaultBranch main
+          git config --global advice.detachedHead false
+
+      - id: checks
+        name: Check for valid Python and merge conflicts
+        background: true
+        # Only tracked files: bench init writes env/ and apps/ into the same
+        # folder while this runs.
+        run: |
+          git ls-files '*.py' | python -m compileall -q -f -i -
+          if git grep -l "^<<<<<<< "; then
+            echo "Found merge conflicts"
+            exit 1
+          fi
+
       - name: Wait for apt-get update
         wait: apt-update
 
@@ -134,8 +152,10 @@ jobs:
         with:
           packages: libcups2-dev redis-server mariadb-client libmariadb-dev
 
-      - name: Wait for the chains and the containers
-        wait: [uv, yarn-cache, system, mariadb, smtp]
+      # bench init needs the system packages and uv, not the yarn cache:
+      # it skips its yarn install, which the dependencies step runs later.
+      - name: Wait for the system packages and uv
+        wait: [system, uv]
 
       - name: Check system packages
         run: |
@@ -146,8 +166,58 @@ jobs:
           # The apt cache restores files without running ldconfig.
           sudo ldconfig
 
-      # The setup action creates the site, so MariaDB must accept logins: this
-      # is the check the service container's health check ran.
+      - name: Init Bench
+        env:
+          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+        run: |
+          start_time=$(date +%s)
+
+          # bench init has no flag to skip the yarn install of the root
+          # package.json. `bench setup requirements --node` runs the same
+          # install later, so a yarn that does nothing stands in for it here.
+          mkdir -p "$RUNNER_TEMP/skip-yarn"
+          printf '#!/bin/sh\nexit 0\n' > "$RUNNER_TEMP/skip-yarn/yarn"
+          chmod +x "$RUNNER_TEMP/skip-yarn/yarn"
+
+          PATH="$RUNNER_TEMP/skip-yarn:$PATH" bench init "$GITHUB_WORKSPACE" \
+            --ignore-exist \
+            --frappe-path "$GITHUB_WORKSPACE" \
+            --skip-assets \
+            --no-backups \
+            --python "$(which python)"
+
+          # bench init sets origin to the local checkout path, fix it to point at GitHub
+          git -C apps/frappe remote set-url upstream "https://github.com/${{ github.repository }}"
+
+          # This job runs no web server, workers or socketio
+          sed -i -E '/^(watch|schedule|web|socketio|worker[^:]*):/d' Procfile
+          echo "FRAPPE_TEST_WEB_SERVER=0" >> "$GITHUB_ENV"
+          echo "FRAPPE_TEST_BACKGROUND_WORKER=0" >> "$GITHUB_ENV"
+
+          end_time=$(date +%s)
+          echo -e "\033[33mInit Bench: $((end_time - start_time)) seconds\033[0m"
+
+      - name: Wait for the yarn cache
+        wait: yarn-cache
+
+      # Nothing here touches the database, so it runs beside Create Site.
+      - id: deps-and-assets
+        name: Dependencies and assets
+        background: true
+        uses: ./.github/actions/deps-and-assets
+        with:
+          node-version: 24
+          yarn-cache-dir: ${{ steps.yarn-cache-dir.outputs.dir }}
+          yarn-cache-key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
+          yarn-cache-hit: ${{ steps.yarn-cache.outputs.cache-hit }}
+        env:
+          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+
+      - name: Wait for the MariaDB container
+        wait: mariadb
+
+      # The container is up, but MariaDB must also accept logins: this is the
+      # check the service container's health check ran.
       - name: Wait for MariaDB
         run: |
           for attempt in $(seq 1 60); do
@@ -158,26 +228,46 @@ jobs:
           docker logs mariadb
           exit 1
 
-      - uses: ./.github/actions/setup
-        name: Environment Setup
-        with:
-          python-version: '3.14'
-          node-version: 24
-          disable-web: true
-          disable-workers: true
-          disable-socketio: true
-          db-root-password: ${{ env.DB_ROOT_PASSWORD }}
-          db: mariadb
-          toolchain-ready: true
+      - name: Create Site
         env:
           PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+        run: |
+          start_time=$(date +%s)
 
-      - name: Save yarn cache
-        if: ${{ github.ref == 'refs/heads/develop' && steps.yarn-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ steps.yarn-cache-dir.outputs.dir }}
-          key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
+          # The database is thrown away after the job, so fewer fsyncs cost nothing.
+          mariadb -h 127.0.0.1 -u root -p"$DB_ROOT_PASSWORD" -e "
+            SET GLOBAL innodb_flush_log_at_trx_commit = 0;
+            SET GLOBAL sync_binlog = 0;"
+
+          bench set-config -g root_login root
+          bench set-config -g root_password "$DB_ROOT_PASSWORD"
+          bench set-config -g admin_password admin
+          bench set-config -g server_script_enabled 1 --parse
+
+          bench new-site test_site \
+            --db-type mariadb \
+            --db-host 127.0.0.1 \
+            --db-name test_frappe \
+            --db-password test_frappe \
+            --verbose
+          bench --site test_site set-config allow_tests 1 --parse
+          bench --site test_site set-config host_name "http://test_site:8000"
+          bench --site test_site set-config auto_email_id "test@example.com"
+          bench --site test_site set-config mail_server localhost
+          bench --site test_site set-config mail_port 2525 --parse
+          bench --site test_site set-config mail_login "test@example.com"
+          bench --site test_site set-config mail_password test
+          bench --site test_site set-config disable_mail_smtp_authentication 1 --parse
+          bench --site test_site set-config monitor 1 --parse
+
+          end_time=$(date +%s)
+          echo -e "\033[33mCreate Site: $((end_time - start_time)) seconds\033[0m"
+
+      - name: Wait for the dependencies, assets, checks and smtp4dev
+        wait: [deps-and-assets, checks, smtp]
+
+      - name: Start Bench
+        run: bench start &> "$GITHUB_WORKSPACE/bench_start.log" &
 
       - name: Run Tests
         run: |
