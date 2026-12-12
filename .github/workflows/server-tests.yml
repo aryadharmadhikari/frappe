@@ -71,20 +71,21 @@ jobs:
       fail-fast: false
       matrix:
         index: ${{ fromJson(needs.checkrun.outputs.shards || '[1, 2]') }}
-    services:
-      mariadb:
-        image: mariadb:11.8
-        ports:
-          - 3306:3306
-        options: --tmpfs=/var/lib/mysql:rw,noexec,nosuid,size=2g
-        env:
-          MARIADB_ROOT_PASSWORD: ${{ env.DB_ROOT_PASSWORD }}
-      smtp_server:
-        image: rnwood/smtp4dev:3.7.1
-        ports:
-          - 2525:25
-          - 3000:80
     steps:
+      # Service containers start before the first step, so their image pulls
+      # held up the whole job. A background step pulls and starts them while
+      # the setup runs; the site is the first thing that needs them.
+      - id: services
+        name: Start MariaDB and SMTP
+        background: true
+        run: |
+          docker run --detach --name mariadb --publish 3306:3306 \
+            --tmpfs /var/lib/mysql:rw,noexec,nosuid,size=2g \
+            --env MARIADB_ROOT_PASSWORD="$DB_ROOT_PASSWORD" \
+            mariadb:11.8
+          docker run --detach --name smtp_server --publish 2525:25 --publish 3000:80 \
+            rnwood/smtp4dev:3.7.1
+
       # The setup chains are the composite actions in .github/actions/setup.
       # Steps in a parallel group, and background steps, run side by side;
       # other jobs run the same chains one after another through
@@ -138,6 +139,10 @@ jobs:
             uses: ./.github/actions/setup/deps
             env:
               PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+
+      # Create Site waits until MariaDB accepts a login
+      - name: Wait for the containers to start
+        wait: services
 
       - name: Create Site
         uses: ./.github/actions/setup/site
