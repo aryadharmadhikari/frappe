@@ -125,9 +125,11 @@ jobs:
           - uses: actions/setup-node@v6
             with:
               node-version: 24
+          # setup-uv sets UV_CACHE_DIR, so give it the path the cache steps use.
           - uses: astral-sh/setup-uv@v6
             with:
               enable-cache: false
+              cache-local-path: ${{ env.UV_CACHE_DIR }}
           - id: uv-cache
             uses: actions/cache/restore@v4
             with:
