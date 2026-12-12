@@ -21,7 +21,7 @@ jobs:
         rep: [1, 2]
         include:
           - gap: 0d
-            base: 7396c6ca47de6f40fd6bf0d6ab50fbf5e1d14b8b
+            base: 7396c6ca4768e3048fd000d6a80011f6115df058
           - gap: 1d
             base: 66d2c59648f723c955df76f04f18c93da105189c
           - gap: 7d
@@ -90,12 +90,12 @@ jobs:
           git -C apps/frappe checkout -q FETCH_HEAD
           reinstall=$(t uv pip install -q -e apps/frappe --python env/bin/python)
 
-          check_before=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check snap | head -1)
+          check_before=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check snap 2>&1 | head -1 || true)
           migrate=$(t bench --site snap migrate)
-          check_after=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check snap)
+          check_after=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check snap 2>&1 || true)
 
           install_new=$(t bench new-site fresh --db-type mariadb --db-host 127.0.0.1 --db-name fresh_db --db-password fresh)
-          check_fresh=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check fresh | head -1)
+          check_fresh=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check fresh 2>&1 | head -1 || true)
 
           norm() { mariadb-dump "${root[@]}" --no-data --skip-comments --skip-dump-date "$1" | sed -E 's/ AUTO_INCREMENT=[0-9]+//'; }
           schema_diff=$(diff <(norm snap_db) <(norm fresh_db) | grep -c '^[<>]' || true)

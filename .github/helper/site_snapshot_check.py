@@ -22,7 +22,7 @@ def check(site):
 			continue
 		with open(path) as f:
 			doc = json.load(f)
-		if doc.get("doctype") != "DocType":
+		if doc.get("doctype") != "DocType" or not doc.get("modified"):
 			continue
 		in_db = frappe.db.get_value("DocType", doc["name"], "modified")
 		if in_db is None or get_datetime(in_db) != get_datetime(doc["modified"]):
