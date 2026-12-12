@@ -69,21 +69,56 @@ jobs:
       fail-fast: false
       matrix:
         index: ${{ fromJson(needs.checkrun.outputs.shards || '[1, 2]') }}
-    services:
-      mariadb:
-        image: mariadb:11.8
-        ports:
-          - 3306:3306
-        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=2s --health-retries=3 --tmpfs=/var/lib/mysql:rw,noexec,nosuid,size=2g
-        env:
-          MARIADB_ROOT_PASSWORD: ${{ env.DB_ROOT_PASSWORD }}
-      smtp_server:
-        image: rnwood/smtp4dev:3.7.1
-        ports:
-          - 2525:25
-          - 3000:80
     steps:
-      - uses: actions/checkout@v7
+      # These six need nothing from each other, so they all start together.
+      # The containers and apt-get update run in the background: they take
+      # longer than the others, and nothing needs them until the setup action.
+      - id: mariadb
+        name: Start MariaDB
+        background: true
+        run: |
+          docker run --detach --name mariadb --publish 3306:3306 \
+            --tmpfs /var/lib/mysql:rw,noexec,nosuid,size=2g \
+            --env MARIADB_ROOT_PASSWORD="$DB_ROOT_PASSWORD" \
+            mariadb:11.8
+
+      - id: smtp
+        name: Start smtp4dev
+        background: true
+        run: |
+          docker run --detach --name smtp_server --publish 2525:25 --publish 3000:80 \
+            rnwood/smtp4dev:3.7.1
+
+      - id: apt-update
+        name: Update apt package lists
+        background: true
+        run: sudo apt-get update -qq
+
+      - parallel:
+          - uses: actions/checkout@v7
+          - uses: actions/setup-python@v6
+            with:
+              python-version: '3.14'
+          - uses: actions/setup-node@v6
+            with:
+              node-version: 24
+
+      # The setup action runs apt itself, so the list update must be done first.
+      # It also creates the site, so MariaDB must accept logins: this is the
+      # check the service container's health check ran.
+      - name: Wait for apt and the containers
+        wait: [apt-update, mariadb, smtp]
+
+      - name: Wait for MariaDB
+        run: |
+          for attempt in $(seq 1 60); do
+            docker exec mariadb healthcheck.sh --connect --innodb_initialized && exit 0
+            sleep 1
+          done
+          echo "MariaDB did not become ready within 60 seconds"
+          docker logs mariadb
+          exit 1
+
       - uses: ./.github/actions/setup
         name: Environment Setup
         with:
