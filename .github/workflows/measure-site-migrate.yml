@@ -86,7 +86,7 @@ jobs:
           restore=$(t sh -c "mariadb ${root[*]} restore_db < $RUNNER_TEMP/snap.sql")
           size=$(du -h "$RUNNER_TEMP/snap.sql" | cut -f1)
 
-          git -C apps/frappe fetch -q "$GITHUB_WORKSPACE" HEAD
+          git -C apps/frappe fetch -q --depth 1 "https://github.com/${{ github.repository }}" "$GITHUB_SHA"
           git -C apps/frappe checkout -q FETCH_HEAD
           reinstall=$(t uv pip install -q -e apps/frappe --python env/bin/python)
 
