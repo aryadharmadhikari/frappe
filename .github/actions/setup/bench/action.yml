@@ -13,6 +13,10 @@ inputs:
   disable-workers:
     required: false
     default: false
+  skip-yarn:
+    description: 'Leave the root yarn install to `bench setup requirements --node`'
+    required: false
+    default: false
   yarn-cache-dir:
     required: true
   yarn-cache-hit:
@@ -28,6 +32,17 @@ runs:
     run: |
       # Init Bench
       start_time=$(date +%s)
+
+      # bench init has no flag to skip the yarn install of the root package.json.
+      # `bench setup requirements --node` runs the same install, so a job that
+      # runs it can skip this one: a yarn that does nothing stands in for it.
+      if [ "${{ inputs.skip-yarn }}" == "true" ]; then
+        mkdir -p "$RUNNER_TEMP/skip-yarn"
+        printf '#!/bin/sh\nexit 0\n' > "$RUNNER_TEMP/skip-yarn/yarn"
+        chmod +x "$RUNNER_TEMP/skip-yarn/yarn"
+        export PATH="$RUNNER_TEMP/skip-yarn:$PATH"
+      fi
+
       bench init ${GITHUB_WORKSPACE} \
         --ignore-exist \
         --frappe-path "${GITHUB_WORKSPACE}" \
@@ -69,7 +84,7 @@ runs:
       echo -e "\033[33mInit Bench: $((end_time - start_time)) seconds\033[0m"
 
   - name: Save yarn cache
-    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.yarn-cache-hit != 'true' }}
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.skip-yarn != 'true' && inputs.yarn-cache-hit != 'true' }}
     uses: actions/cache/save@v4
     with:
       path: ${{ inputs.yarn-cache-dir }}

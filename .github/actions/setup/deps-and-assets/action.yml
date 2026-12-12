@@ -1,0 +1,40 @@
+name: 'Install dependencies and prepare assets'
+description: 'Restores the build caches, installs the test dependencies and builds or finishes the assets. Run it after bench init, side by side with the site action (create-site only).'
+inputs:
+  node-version:
+    required: false
+    default: '24'
+  yarn-cache-dir:
+    required: false
+    default: ''
+  yarn-cache-hit:
+    required: false
+    default: false
+  yarn-cache-key:
+    required: false
+    default: ''
+
+runs:
+  using: "composite"
+  steps:
+  - id: caches
+    uses: ./.github/actions/setup/caches
+    with:
+      node-version: ${{ inputs.node-version }}
+
+  - uses: ./.github/actions/setup/deps
+    with:
+      yarn-cache-dir: ${{ inputs.yarn-cache-dir }}
+      yarn-cache-hit: ${{ inputs.yarn-cache-hit }}
+      yarn-cache-key: ${{ inputs.yarn-cache-key }}
+
+  - uses: ./.github/actions/setup/site
+    with:
+      create-site: false
+      db-root-password: ''
+      assets-key: ${{ steps.caches.outputs.assets-key }}
+      assets-hit: ${{ steps.caches.outputs.assets-hit }}
+      island-key: ${{ steps.caches.outputs.island-key }}
+      island-hit: ${{ steps.caches.outputs.island-hit }}
+      studio-key: ${{ steps.caches.outputs.studio-key }}
+      studio-hit: ${{ steps.caches.outputs.studio-hit }}

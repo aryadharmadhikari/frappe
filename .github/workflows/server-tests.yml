@@ -117,28 +117,37 @@ jobs:
         uses: ./.github/actions/setup/yarn
 
       - name: Wait for the setup chains
-        wait: [system, python, yarn]
+        wait: [system, python]
 
+      # The root yarn install moves to the background lane below, so the site
+      # can be created as soon as frappe is installed.
       - name: Init Bench
         uses: ./.github/actions/setup/bench
         with:
           disable-socketio: true
+          skip-yarn: true
+          yarn-cache-dir: ${{ steps.yarn.outputs.dir }}
+          yarn-cache-key: ${{ steps.yarn.outputs.key }}
+        env:
+          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+
+      - name: Wait for the yarn cache
+        wait: yarn
+
+      # new-site needs only frappe and the database. The packages, the test
+      # dependencies and the assets do not touch the database, so they are
+      # prepared side by side with the site.
+      - id: deps-and-assets
+        name: Install dependencies and prepare assets
+        background: true
+        uses: ./.github/actions/setup/deps-and-assets
+        with:
+          node-version: 24
           yarn-cache-dir: ${{ steps.yarn.outputs.dir }}
           yarn-cache-hit: ${{ steps.yarn.outputs.cache-hit }}
           yarn-cache-key: ${{ steps.yarn.outputs.key }}
         env:
           PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
-
-      - parallel:
-          - id: caches
-            name: Restore build caches
-            uses: ./.github/actions/setup/caches
-            with:
-              node-version: 24
-          - name: Install test dependencies
-            uses: ./.github/actions/setup/deps
-            env:
-              PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
 
       # Create Site waits until MariaDB accepts a login
       - name: Wait for the containers to start
@@ -147,16 +156,17 @@ jobs:
       - name: Create Site
         uses: ./.github/actions/setup/site
         with:
+          prepare-assets: false
           db: mariadb
           db-root-password: ${{ env.DB_ROOT_PASSWORD }}
-          assets-key: ${{ steps.caches.outputs.assets-key }}
-          assets-hit: ${{ steps.caches.outputs.assets-hit }}
-          island-key: ${{ steps.caches.outputs.island-key }}
-          island-hit: ${{ steps.caches.outputs.island-hit }}
-          studio-key: ${{ steps.caches.outputs.studio-key }}
-          studio-hit: ${{ steps.caches.outputs.studio-hit }}
         env:
           PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+
+      - name: Wait for the dependencies and assets
+        wait: deps-and-assets
+
+      - name: Start Bench
+        run: bench start &> ${GITHUB_WORKSPACE}/bench_start.log &
 
       - name: Site Setup
         run: |

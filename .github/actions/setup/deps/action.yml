@@ -4,6 +4,16 @@ inputs:
   build-assets:
     required: false
     default: true
+  yarn-cache-dir:
+    description: 'Set it when bench init skipped the root yarn install, to save the yarn cache after this install'
+    required: false
+    default: ''
+  yarn-cache-hit:
+    required: false
+    default: false
+  yarn-cache-key:
+    required: false
+    default: ''
 
 runs:
   using: "composite"
@@ -38,3 +48,10 @@ runs:
 
       end_time=$(date +%s)
       echo -e "\033[33mInstall dev/test deps: $((end_time - start_time)) seconds\033[0m"
+
+  - name: Save yarn cache
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.yarn-cache-dir != '' && inputs.yarn-cache-hit != 'true' }}
+    uses: actions/cache/save@v4
+    with:
+      path: ${{ inputs.yarn-cache-dir }}
+      key: ${{ inputs.yarn-cache-key }}
