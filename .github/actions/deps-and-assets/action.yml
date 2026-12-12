@@ -89,7 +89,7 @@ runs:
         echo -e "\033[33mPrepare assets: $((end_time - start_time)) seconds\033[0m"
 
     - name: Save built assets
-      if: ${{ github.ref == 'refs/heads/develop' && steps.built-assets-restore.outputs.cache-hit != 'true' }}
+      if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.built-assets-restore.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@v4
       with:
         path: |
@@ -103,14 +103,14 @@ runs:
         key: ${{ steps.built-assets.outputs.key }}
 
     - name: Save yarn cache
-      if: ${{ github.ref == 'refs/heads/develop' && inputs.yarn-cache-hit != 'true' }}
+      if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && inputs.yarn-cache-hit != 'true' }}
       uses: actions/cache/save@v4
       with:
         path: ${{ inputs.yarn-cache-dir }}
         key: ${{ inputs.yarn-cache-key }}
 
     - name: Save island toolchain
-      if: ${{ github.ref == 'refs/heads/develop' && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
+      if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@v4
       with:
         path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
