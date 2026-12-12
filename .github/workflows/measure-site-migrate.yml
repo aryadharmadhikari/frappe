@@ -1,0 +1,116 @@
+name: Measure site snapshot and migrate
+
+# Throwaway measurement. For each base commit: install a site at the base
+# (the snapshot), time a dump and a restore, move the code to this commit
+# and time bench migrate, then time a fresh install at this commit and
+# compare the two databases.
+
+on:
+  push:
+    branches: [ci/measure-site-migrate]
+
+jobs:
+  measure:
+    name: migrate from ${{ matrix.gap }} (${{ matrix.rep }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        gap: [0d, 1d, 7d]
+        rep: [1, 2]
+        include:
+          - gap: 0d
+            base: 7396c6ca47de6f40fd6bf0d6ab50fbf5e1d14b8b
+          - gap: 1d
+            base: 66d2c59648f723c955df76f04f18c93da105189c
+          - gap: 7d
+            base: 6b44811a68fa492165e04d71b90c3fd200874b12
+    env:
+      DB_ROOT_PASSWORD: db_root
+      PYTHONWARNINGS: "ignore"
+    steps:
+      - name: Start MariaDB
+        run: |
+          docker run --detach --name mariadb --publish 3306:3306 \
+            --tmpfs /var/lib/mysql:rw,noexec,nosuid,size=2g \
+            --env MARIADB_ROOT_PASSWORD="$DB_ROOT_PASSWORD" mariadb:11.8
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: astral-sh/setup-uv@v6
+
+      - name: System packages and bench CLI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq redis-server mariadb-client libmariadb-dev libcups2-dev
+          uv tool install frappe-bench
+          lscpu | grep "Model name"
+
+      - name: Base checkout
+        run: |
+          git init -q "$RUNNER_TEMP/src-base"
+          cd "$RUNNER_TEMP/src-base"
+          git fetch -q --depth 1 https://github.com/frappe/frappe "${{ matrix.base }}"
+          git checkout -q -b base FETCH_HEAD
+          git log --oneline -1
+
+      - name: Bench at the base commit
+        run: |
+          bench init "$HOME/bench" --frappe-path "$RUNNER_TEMP/src-base" --skip-assets --no-backups --python "$(which python)"
+          cd "$HOME/bench"
+          redis-server --port 13000 --daemonize yes
+          redis-server --port 11000 --daemonize yes
+          bench set-config -g root_login root
+          bench set-config -g root_password "$DB_ROOT_PASSWORD"
+          bench set-config -g admin_password admin
+          for attempt in $(seq 1 60); do
+            docker exec mariadb healthcheck.sh --connect --innodb_initialized && break
+            sleep 1
+          done
+
+      - name: Measure
+        run: |
+          cd "$HOME/bench"
+          t() { local s=$(date +%s.%N); "$@" > "$RUNNER_TEMP/last.log" 2>&1 || { cat "$RUNNER_TEMP/last.log" >&2; exit 1; }; awk -v a="$s" -v b="$(date +%s.%N)" 'BEGIN{printf "%.1f", b-a}'; }
+          root=(-h 127.0.0.1 -u root -p"$DB_ROOT_PASSWORD")
+
+          install_base=$(t bench new-site snap --db-type mariadb --db-host 127.0.0.1 --db-name snap_db --db-password snap)
+          dump=$(t sh -c "mariadb-dump ${root[*]} --single-transaction --quick snap_db > $RUNNER_TEMP/snap.sql")
+          mariadb "${root[@]}" -e "CREATE DATABASE restore_db"
+          restore=$(t sh -c "mariadb ${root[*]} restore_db < $RUNNER_TEMP/snap.sql")
+          size=$(du -h "$RUNNER_TEMP/snap.sql" | cut -f1)
+
+          git -C apps/frappe fetch -q "$GITHUB_WORKSPACE" HEAD
+          git -C apps/frappe checkout -q FETCH_HEAD
+          reinstall=$(t uv pip install -q -e apps/frappe --python env/bin/python)
+
+          check_before=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check snap | head -1)
+          migrate=$(t bench --site snap migrate)
+          check_after=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check snap)
+
+          install_new=$(t bench new-site fresh --db-type mariadb --db-host 127.0.0.1 --db-name fresh_db --db-password fresh)
+          check_fresh=$(./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py check fresh | head -1)
+
+          norm() { mariadb-dump "${root[@]}" --no-data --skip-comments --skip-dump-date "$1" | sed -E 's/ AUTO_INCREMENT=[0-9]+//'; }
+          schema_diff=$(diff <(norm snap_db) <(norm fresh_db) | grep -c '^[<>]' || true)
+          ./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py fingerprint snap > "$RUNNER_TEMP/fp_snap.txt"
+          ./env/bin/python apps/frappe/.github/helper/site_snapshot_check.py fingerprint fresh > "$RUNNER_TEMP/fp_fresh.txt"
+          count_diff=$(diff "$RUNNER_TEMP/fp_snap.txt" "$RUNNER_TEMP/fp_fresh.txt" | grep '^[<>]' | sort -t$'\t' -k1,1 || true)
+
+          {
+            echo "RESULT gap=${{ matrix.gap }} rep=${{ matrix.rep }} cpu=$(lscpu | sed -n 's/Model name: *//p')"
+            echo "install_base=$install_base dump=$dump restore=$restore dump_size=$size reinstall=$reinstall migrate=$migrate install_new=$install_new"
+            echo "before_migrate: $check_before"
+            echo "after_migrate: $check_after"
+            echo "fresh: $check_fresh"
+            echo "schema_diff_lines=$schema_diff"
+            echo "row_count_differences:"
+            echo "$count_diff"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          diff <(norm snap_db) <(norm fresh_db) | head -60 || true
