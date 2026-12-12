@@ -1,0 +1,68 @@
+name: 'Restore build caches'
+description: 'Restores the built assets and the node_modules the asset build and the tests use. Run it after bench init.'
+inputs:
+  node-version:
+    required: false
+    default: '24'
+  build-assets:
+    required: false
+    default: true
+outputs:
+  assets-key:
+    value: ${{ steps.built-assets.outputs.key }}
+  assets-hit:
+    value: ${{ steps.built-assets-restore.outputs.cache-hit }}
+  island-key:
+    value: ${{ steps.island-toolchain-restore.outputs.cache-primary-key }}
+  island-hit:
+    value: ${{ steps.island-toolchain-restore.outputs.cache-hit }}
+  studio-key:
+    value: ${{ steps.studio-node-modules-restore.outputs.cache-primary-key }}
+  studio-hit:
+    value: ${{ steps.studio-node-modules-restore.outputs.cache-hit }}
+
+runs:
+  using: "composite"
+  steps:
+  - id: built-assets
+    shell: bash -e {0}
+    run: |
+      # Key the built assets on every tracked file the asset build reads
+      cd "${GITHUB_WORKSPACE}/apps/frappe"
+      hash=$({
+        git ls-files -s -- . ':!*.py' ':!*.md' ':!.github'
+        git ls-files -s -- frappe/bundler.py frappe/hooks.py frappe/commands/utils.py frappe/gettext frappe/studio
+      } | sha256sum | cut -d' ' -f1)
+      echo "key=built-assets-${{ runner.os }}-node${{ inputs.node-version }}-${NODE_ENV:-development}-${hash}" >> "$GITHUB_OUTPUT"
+
+  - name: Restore built assets
+    id: built-assets-restore
+    if: ${{ inputs.build-assets == 'true' }}
+    uses: actions/cache/restore@v4
+    with:
+      path: |
+        ${{ github.workspace }}/apps/frappe/frappe/public/dist
+        ${{ github.workspace }}/apps/frappe/frappe/public/studio
+        ${{ github.workspace }}/apps/frappe/frappe/public/flow
+        ${{ github.workspace }}/apps/frappe/frappe/public/app_builds
+        ${{ github.workspace }}/sites/assets/assets.json
+        ${{ github.workspace }}/sites/assets/assets-rtl.json
+        ${{ github.workspace }}/sites/assets/locale
+      key: ${{ steps.built-assets.outputs.key }}
+
+  - name: Restore island toolchain
+    id: island-toolchain-restore
+    uses: actions/cache/restore@v4
+    with:
+      path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
+      key: island-toolchain-${{ runner.os }}-node${{ inputs.node-version }}-${{ hashFiles('island-toolchain/yarn.lock') }}
+
+  # Studio's packages are installed in every job that builds or restores the
+  # assets, because the Studio tests build an app with them.
+  - name: Restore Studio node_modules
+    id: studio-node-modules-restore
+    if: ${{ inputs.build-assets == 'true' }}
+    uses: actions/cache/restore@v4
+    with:
+      path: ${{ github.workspace }}/apps/frappe/studio/frontend/node_modules
+      key: studio-node-modules-${{ runner.os }}-node${{ inputs.node-version }}-${{ hashFiles('studio/frontend/yarn.lock') }}

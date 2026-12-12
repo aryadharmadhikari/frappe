@@ -1,0 +1,40 @@
+name: 'Install test dependencies'
+description: 'Sets up Chromium for PDFs and installs the dev/test dependencies. Run it after bench init.'
+inputs:
+  build-assets:
+    required: false
+    default: true
+
+runs:
+  using: "composite"
+  steps:
+  - shell: bash -e {0}
+    run: |
+      # Set up the Chromium build that renders PDFs
+      start_time=$(date +%s)
+      bench setup-chrome
+      end_time=$(date +%s)
+      echo -e "\033[33mSetup Chromium: $((end_time - start_time)) seconds\033[0m"
+
+  - shell: bash -e {0}
+    run: |
+      # Install dev/test dependencies (python and node deps are independent,
+      # so install them concurrently)
+      start_time=$(date +%s)
+
+      bench setup requirements --dev &
+      dev_pid=$!
+
+      node_pid=""
+      if [ "${{ inputs.build-assets }}" == "true" ]; then
+        bench setup requirements --node &
+        node_pid=$!
+      fi
+
+      wait "$dev_pid"
+      if [ -n "$node_pid" ]; then
+        wait "$node_pid"
+      fi
+
+      end_time=$(date +%s)
+      echo -e "\033[33mInstall dev/test deps: $((end_time - start_time)) seconds\033[0m"

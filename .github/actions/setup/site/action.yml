@@ -1,0 +1,192 @@
+name: 'Create site'
+description: 'Creates test_site, builds or finishes the assets, saves the build caches and starts the bench. Run it after the caches and deps actions.'
+inputs:
+  build-assets:
+    required: false
+    default: true
+  prebuilt-assets:
+    required: false
+    default: false
+  enable-server-scripts:
+    required: false
+    default: true
+  db:
+    required: false
+    default: mariadb
+  db-root-password:
+    required: true
+  assets-key:
+    required: true
+  assets-hit:
+    required: false
+    default: false
+  island-key:
+    required: true
+  island-hit:
+    required: false
+    default: false
+  studio-key:
+    required: false
+    default: ''
+  studio-hit:
+    required: false
+    default: false
+
+runs:
+  using: "composite"
+  steps:
+  - shell: bash -e {0}
+    env:
+      DB: ${{ inputs.db }}
+      BUILD_ASSETS: ${{ inputs.build-assets }}
+      ASSETS_RESTORED: ${{ inputs.assets-hit }}
+      PREBUILT_ASSETS: ${{ inputs.prebuilt-assets }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      BASE_REF: ${{ github.base_ref }}
+      ENABLE_SERVER_SCRIPTS: ${{ inputs.enable-server-scripts }}
+    run: |
+      # Create Site (asset build is CPU-bound and independent of the DB, so
+      # build it in the background while the site is being created)
+      start_time=$(date +%s)
+
+      if [ "$DB" == "postgres" ]; then
+        DB_ROOT_USER="postgres"
+        DB_ROOT_PWD="travis"
+      else
+        DB_ROOT_USER="root"
+        DB_ROOT_PWD="${{ inputs.db-root-password }}"
+      fi
+
+      # The database service has no health check, so the runner does not hold
+      # every step until it is up. The site is the first thing that needs it.
+      # MariaDB must accept a real login: mariadb-admin ping also succeeds
+      # while the image's temporary init server still refuses logins.
+      db_ready() {
+        case "$DB" in
+          mariadb) mariadb -h 127.0.0.1 -u "$DB_ROOT_USER" -p"$DB_ROOT_PWD" -e "SELECT 1" &> /dev/null ;;
+          postgres) pg_isready -h 127.0.0.1 -q ;;
+          *) true ;;
+        esac
+      }
+      for attempt in $(seq 1 120); do
+        db_ready && break
+        if [ "$attempt" == 120 ]; then
+          echo "The $DB service did not accept connections within 120 seconds"
+          exit 1
+        fi
+        sleep 1
+      done
+
+      # Reduce durability for CI speed — the DB is ephemeral, so trading crash
+      # safety for fewer fsyncs is free. innodb_flush_log_at_trx_commit=0 flushes
+      # the redo log once per second instead of on every commit.
+      if [ "$DB" == "mariadb" ]; then
+        mariadb -h 127.0.0.1 -u "$DB_ROOT_USER" -p"$DB_ROOT_PWD" -e "
+          SET GLOBAL innodb_flush_log_at_trx_commit = 0;
+          SET GLOBAL sync_binlog = 0;"
+      fi
+
+      bench set-config -g root_login "$DB_ROOT_USER"
+      bench set-config -g root_password "$DB_ROOT_PWD"
+      bench set-config -g admin_password admin
+      if [ "$ENABLE_SERVER_SCRIPTS" == "true" ]; then
+        bench set-config -g server_script_enabled 1 --parse
+      fi
+
+      # The assets of every commit on the base branch are published to its assets release.
+      # They match this checkout as long as the pull request changes no frontend file.
+      use_prebuilt_assets() {
+        [ "$PREBUILT_ASSETS" == "true" ] && [ -n "$BASE_SHA" ] || return 1
+        git -C apps/frappe fetch --quiet --depth 1 upstream "$BASE_SHA" || return 1
+        if git -C apps/frappe diff --name-only "$BASE_SHA" HEAD | grep -qE '\.(js|ts|vue|scss|css|less|html|svg)$|(^|/)package\.json$|(^|/)yarn\.lock$|^esbuild/|^island-toolchain/'; then
+          return 1
+        fi
+        curl -fsSL --retry 2 -o "$RUNNER_TEMP/assets.tar.gz" \
+          "https://github.com/${GITHUB_REPOSITORY}/releases/download/assets-${BASE_REF}/frappe-${BASE_SHA}.tar.gz" || return 1
+        tar -xzf "$RUNNER_TEMP/assets.tar.gz" -C apps/frappe --exclude manifest.json
+        # The build that is skipped also installs these; the Studio tests build an app with them.
+        yarn --cwd apps/frappe/studio/frontend install --frozen-lockfile --silent
+      }
+
+      build_pid=""
+      if [ "$ASSETS_RESTORED" == "true" ]; then
+        (cd sites && ../env/bin/python -c "import frappe; frappe.init(''); from frappe.bundler import make_asset_dirs, setup; setup(); make_asset_dirs()")
+        # the build also installs these packages, and tests need them
+        (
+          yarn --cwd apps/frappe/studio/frontend install --frozen-lockfile
+          node apps/frappe/ui/vite/island/install-toolchain.js
+        ) &> ${GITHUB_WORKSPACE}/build_assets.log &
+        build_pid=$!
+      elif [ "$BUILD_ASSETS" == "true" ]; then
+        build_options="--force --production"
+        if use_prebuilt_assets; then
+          echo "Using the assets built for $BASE_SHA"
+          build_options="--production --using-cached"
+        fi
+        CI=Yes bench build $build_options &> ${GITHUB_WORKSPACE}/build_assets.log &
+        build_pid=$!
+      fi
+
+      bench new-site test_site \
+        --db-type "$DB" \
+        --db-host 127.0.0.1 \
+        --db-name test_frappe \
+        --db-password test_frappe \
+        --verbose
+      bench --site test_site set-config allow_tests 1 --parse
+      bench --site test_site set-config host_name "http://test_site:8000"
+      bench --site test_site set-config auto_email_id "test@example.com"
+      bench --site test_site set-config mail_server localhost
+      bench --site test_site set-config mail_port 2525 --parse
+      bench --site test_site set-config mail_login "test@example.com"
+      bench --site test_site set-config mail_password test
+      bench --site test_site set-config disable_mail_smtp_authentication 1 --parse
+
+      if [ "$DB" == "mariadb" ]; then
+        bench --site test_site set-config monitor 1 --parse
+      fi
+
+      if [ -n "$build_pid" ]; then
+        if ! wait "$build_pid"; then
+          echo "Asset build failed:"
+          cat ${GITHUB_WORKSPACE}/build_assets.log
+          exit 1
+        fi
+        cat ${GITHUB_WORKSPACE}/build_assets.log
+      fi
+
+      end_time=$(date +%s)
+      echo -e "\033[33mCreate Site + Build Assets: $((end_time - start_time)) seconds\033[0m"
+
+  - name: Save built assets
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && inputs.assets-hit != 'true' }}
+    uses: actions/cache/save@v4
+    with:
+      path: |
+        ${{ github.workspace }}/apps/frappe/frappe/public/dist
+        ${{ github.workspace }}/apps/frappe/frappe/public/studio
+        ${{ github.workspace }}/apps/frappe/frappe/public/flow
+        ${{ github.workspace }}/apps/frappe/frappe/public/app_builds
+        ${{ github.workspace }}/sites/assets/assets.json
+        ${{ github.workspace }}/sites/assets/assets-rtl.json
+        ${{ github.workspace }}/sites/assets/locale
+      key: ${{ inputs.assets-key }}
+
+  - name: Save Studio node_modules
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && inputs.studio-hit != 'true' }}
+    uses: actions/cache/save@v4
+    with:
+      path: ${{ github.workspace }}/apps/frappe/studio/frontend/node_modules
+      key: ${{ inputs.studio-key }}
+
+  - name: Save island toolchain
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && inputs.island-hit != 'true' }}
+    uses: actions/cache/save@v4
+    with:
+      path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
+      key: ${{ inputs.island-key }}
+
+  - shell: bash -e {0}
+    run: |
+      # Start Bench
+      bench start &> ${GITHUB_WORKSPACE}/bench_start.log &

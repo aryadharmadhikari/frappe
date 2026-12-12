@@ -1,0 +1,23 @@
+name: 'Setup Python tools'
+description: 'Sets up uv with its cache and installs the bench CLI. Run it after setup-python.'
+
+runs:
+  using: "composite"
+  steps:
+  - id: os-release
+    shell: bash -e {0}
+    run: echo "version=$(lsb_release -rs)" >> "$GITHUB_OUTPUT"
+
+  - uses: astral-sh/setup-uv@v6
+    with:
+      enable-cache: true
+      save-cache: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') }}
+      cache-suffix: ubuntu-${{ steps.os-release.outputs.version }}
+      cache-dependency-glob: |
+        **/pyproject.toml
+        **/requirements*.txt
+
+  - shell: bash -e {0}
+    run: |
+      # Install bench tool
+      uv tool install frappe-bench

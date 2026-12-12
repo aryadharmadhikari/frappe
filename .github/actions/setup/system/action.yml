@@ -1,0 +1,66 @@
+name: 'Setup system'
+description: 'Configures the runner and installs the system packages a bench needs'
+inputs:
+  db:
+    required: false
+    default: mariadb
+
+runs:
+  using: "composite"
+  steps:
+  - shell: bash -e {0}
+    run: |
+      # Add 'test_site' to /etc/hosts & setup git config
+      echo "127.0.0.1 test_site" | sudo tee -a /etc/hosts
+      git config --global init.defaultBranch main
+      git config --global advice.detachedHead false
+
+  # The apt cache action resolves package versions from the local package
+  # lists and, on a cache miss, downloads them. The runner image's lists can
+  # be out of date, and a download that fails is saved as an empty cache, so
+  # every job refreshes them first.
+  # Only Postgres jobs need the PostgreSQL client, which comes from the pgdg
+  # repository. psycopg is installed with its own libpq, so other jobs need
+  # neither.
+  - shell: bash -e {0}
+    env:
+      DB: ${{ inputs.db }}
+    run: |
+      if [ "$DB" == "postgres" ]; then
+        # Add the PostgreSQL apt repository
+        sudo install -d /usr/share/postgresql-common/pgdg
+        sudo curl -fsSL --retry 3 --retry-all-errors -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+        echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+      fi
+      sudo apt-get -qq update
+
+  # the mariadb server runs in a container; the client tools come from
+  # ubuntu's archives so CI does not depend on mariadb.com mirrors
+  - id: packages
+    shell: bash -e {0}
+    env:
+      DB: ${{ inputs.db }}
+    run: |
+      packages="libcups2-dev redis-server mariadb-client libmariadb-dev"
+      if [ "$DB" == "postgres" ]; then
+        packages="$packages postgresql-client-18 libpq-dev"
+      fi
+      echo "list=$packages" >> "$GITHUB_OUTPUT"
+
+  - name: Install System Dependencies
+    uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+    with:
+      packages: ${{ steps.packages.outputs.list }}
+
+  - shell: bash -e {0}
+    env:
+      APT_PACKAGES: ${{ steps.packages.outputs.list }}
+    run: |
+      if ! command -v redis-server > /dev/null || ! command -v mariadb > /dev/null; then
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --fix-missing $APT_PACKAGES
+      fi
+
+      # The cache restores files without running ldconfig.
+      sudo ldconfig
+      echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"

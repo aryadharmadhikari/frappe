@@ -40,16 +40,13 @@ inputs:
   db-root-password:
     required: true
 
+
+# Each chain is its own composite action, so a job can run the independent
+# ones (system, python, yarn) side by side with GitHub's parallel steps,
+# which a composite action cannot use. This action runs them in order.
 runs:
   using: "composite"
   steps:
-  - shell: bash -e {0}
-    run: |
-      # Add 'test_site' to /etc/hosts & setup git config
-      echo "127.0.0.1 test_site" | sudo tee -a /etc/hosts
-      git config --global init.defaultBranch main
-      git config --global advice.detachedHead false
-
   # The calling workflow must check out the repository to load this action,
   # so the workspace already holds the commit under test. bench init clones
   # frappe from it.
@@ -63,362 +60,45 @@ runs:
     with:
       node-version: ${{ inputs.node-version }}
 
-  - id: yarn-cache
-    shell: bash -e {0}
-    run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
-
-  # bench init runs yarn install for the root package.json only, so this cache
-  # holds only the root lockfile's packages. It is saved right after bench
-  # init, before other installs add their packages to the same folder. It has
-  # no restore-keys, so packages that leave the lockfile leave the cache too.
-  - name: Restore yarn cache
-    id: yarn-cache-restore
-    uses: actions/cache/restore@v4
+  - uses: ./.github/actions/setup/system
     with:
-      path: ${{ steps.yarn-cache.outputs.dir }}
-      key: yarn-root-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+      db: ${{ inputs.db }}
 
-  - id: os-release
-    shell: bash -e {0}
-    run: echo "version=$(lsb_release -rs)" >> "$GITHUB_OUTPUT"
+  - uses: ./.github/actions/setup/python
 
-  - uses: astral-sh/setup-uv@v6
+  - id: yarn
+    uses: ./.github/actions/setup/yarn
+
+  - uses: ./.github/actions/setup/bench
     with:
-      enable-cache: true
-      save-cache: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') }}
-      cache-suffix: ubuntu-${{ steps.os-release.outputs.version }}
-      cache-dependency-glob: |
-        **/pyproject.toml
-        **/requirements*.txt
+      enable-coverage: ${{ inputs.enable-coverage }}
+      disable-web: ${{ inputs.disable-web }}
+      disable-socketio: ${{ inputs.disable-socketio }}
+      disable-workers: ${{ inputs.disable-workers }}
+      yarn-cache-dir: ${{ steps.yarn.outputs.dir }}
+      yarn-cache-hit: ${{ steps.yarn.outputs.cache-hit }}
+      yarn-cache-key: ${{ steps.yarn.outputs.key }}
 
-  # The apt cache action resolves package versions from the local package
-  # lists and, on a cache miss, downloads them. The runner image's lists can
-  # be out of date, and a download that fails is saved as an empty cache, so
-  # every job refreshes them first.
-  # Only Postgres jobs need the PostgreSQL client, which comes from the pgdg
-  # repository. psycopg is installed with its own libpq, so other jobs need
-  # neither.
-  - shell: bash -e {0}
-    env:
-      DB: ${{ inputs.db }}
-    run: |
-      if [ "$DB" == "postgres" ]; then
-        # Add the PostgreSQL apt repository
-        sudo install -d /usr/share/postgresql-common/pgdg
-        sudo curl -fsSL --retry 3 --retry-all-errors -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
-        echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
-      fi
-      sudo apt-get -qq update
-
-  # the mariadb server runs as a service container; the client tools come
-  # from ubuntu's archives so CI does not depend on mariadb.com mirrors
-  - shell: bash -e {0}
-    env:
-      DB: ${{ inputs.db }}
-    run: |
-      packages="libcups2-dev redis-server mariadb-client libmariadb-dev"
-      if [ "$DB" == "postgres" ]; then
-        packages="$packages postgresql-client-18 libpq-dev"
-      fi
-      echo "APT_PACKAGES=$packages" >> $GITHUB_ENV
-
-  - name: Install System Dependencies
-    uses: awalsh128/cache-apt-pkgs-action@v1.6.3
+  - id: caches
+    uses: ./.github/actions/setup/caches
     with:
-      packages: ${{ env.APT_PACKAGES }}
+      node-version: ${{ inputs.node-version }}
+      build-assets: ${{ inputs.build-assets }}
 
-  - shell: bash -e {0}
-    run: |
-      if ! command -v redis-server > /dev/null || ! command -v mariadb > /dev/null; then
-        sudo apt-get update -qq
-        sudo apt-get install -y -qq --fix-missing $APT_PACKAGES
-      fi
-
-  - shell: bash -e {0}
-    run: |
-      # Install bench tool
-      # The cache restores files without running ldconfig.
-      sudo ldconfig
-      echo "/usr/lib/postgresql/18/bin" >> $GITHUB_PATH
-      uv tool install frappe-bench
-
-  - shell: bash -e {0}
-    run: |
-      # Init Bench
-      start_time=$(date +%s)
-      bench init ${GITHUB_WORKSPACE} \
-        --ignore-exist \
-        --frappe-path "${GITHUB_WORKSPACE}" \
-        --skip-assets \
-        --no-backups \
-        --python "$(which python)"
-
-      # bench init sets origin to the local checkout path, fix it to point at GitHub
-      git -C apps/frappe remote set-url upstream "https://github.com/${{ github.repository }}"
-
-      # Trim Procfile for CI
-      sed -i '/^watch:/d' Procfile
-      sed -i '/^schedule:/d' Procfile
-      if [ "${{ inputs.disable-web }}" == "true" ]; then
-        sed -i '/^web:/d' Procfile
-      elif [ "${{ inputs.enable-coverage }}" == "true" ]; then
-        sed -i 's|^web: bench serve|web: bench serve --with-coverage|' Procfile
-      fi
-      if [ "${{ inputs.disable-socketio }}" == "true" ]; then
-        sed -i '/^socketio:/d' Procfile
-      fi
-      if [ "${{ inputs.disable-workers }}" == "true" ]; then
-        sed -i '/^worker[^:]*:/d' Procfile
-      fi
-
-      # Tests declare the services they need with requires_test_service(). Derive those flags from the same inputs that trim the Procfile, so a job cannot  start a service it tells the tests is absent (or the reverse).
-      if [ "${{ inputs.disable-web }}" == "true" ]; then
-        echo "FRAPPE_TEST_WEB_SERVER=0" >> "$GITHUB_ENV"
-      else
-        echo "FRAPPE_TEST_WEB_SERVER=1" >> "$GITHUB_ENV"
-      fi
-      if [ "${{ inputs.disable-workers }}" == "true" ]; then
-        echo "FRAPPE_TEST_BACKGROUND_WORKER=0" >> "$GITHUB_ENV"
-      else
-        echo "FRAPPE_TEST_BACKGROUND_WORKER=1" >> "$GITHUB_ENV"
-      fi
-
-      end_time=$(date +%s)
-      echo -e "\033[33mInit Bench: $((end_time - start_time)) seconds\033[0m"
-
-  - name: Save yarn cache
-    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && steps.yarn-cache-restore.outputs.cache-hit != 'true' }}
-    uses: actions/cache/save@v4
+  - uses: ./.github/actions/setup/deps
     with:
-      path: ${{ steps.yarn-cache.outputs.dir }}
-      key: ${{ steps.yarn-cache-restore.outputs.cache-primary-key }}
+      build-assets: ${{ inputs.build-assets }}
 
-  - id: built-assets
-    shell: bash -e {0}
-    run: |
-      # Key the built assets on every tracked file the asset build reads
-      cd "${GITHUB_WORKSPACE}/apps/frappe"
-      hash=$({
-        git ls-files -s -- . ':!*.py' ':!*.md' ':!.github'
-        git ls-files -s -- frappe/bundler.py frappe/hooks.py frappe/commands/utils.py frappe/gettext frappe/studio
-      } | sha256sum | cut -d' ' -f1)
-      echo "key=built-assets-${{ runner.os }}-node${{ inputs.node-version }}-${NODE_ENV:-development}-${hash}" >> "$GITHUB_OUTPUT"
-
-  - name: Restore built assets
-    id: built-assets-restore
-    if: ${{ inputs.build-assets == 'true' }}
-    uses: actions/cache/restore@v4
+  - uses: ./.github/actions/setup/site
     with:
-      path: |
-        ${{ github.workspace }}/apps/frappe/frappe/public/dist
-        ${{ github.workspace }}/apps/frappe/frappe/public/studio
-        ${{ github.workspace }}/apps/frappe/frappe/public/flow
-        ${{ github.workspace }}/apps/frappe/frappe/public/app_builds
-        ${{ github.workspace }}/sites/assets/assets.json
-        ${{ github.workspace }}/sites/assets/assets-rtl.json
-        ${{ github.workspace }}/sites/assets/locale
-      key: ${{ steps.built-assets.outputs.key }}
-
-  - name: Restore island toolchain
-    id: island-toolchain-restore
-    uses: actions/cache/restore@v4
-    with:
-      path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
-      key: island-toolchain-${{ runner.os }}-node${{ inputs.node-version }}-${{ hashFiles('island-toolchain/yarn.lock') }}
-
-  # Studio's packages are installed in every job that builds or restores the
-  # assets, because the Studio tests build an app with them.
-  - name: Restore Studio node_modules
-    id: studio-node-modules-restore
-    if: ${{ inputs.build-assets == 'true' }}
-    uses: actions/cache/restore@v4
-    with:
-      path: ${{ github.workspace }}/apps/frappe/studio/frontend/node_modules
-      key: studio-node-modules-${{ runner.os }}-node${{ inputs.node-version }}-${{ hashFiles('studio/frontend/yarn.lock') }}
-
-  - shell: bash -e {0}
-    run: |
-      # Set up the Chromium build that renders PDFs
-      start_time=$(date +%s)
-      bench setup-chrome
-      end_time=$(date +%s)
-      echo -e "\033[33mSetup Chromium: $((end_time - start_time)) seconds\033[0m"
-
-  - shell: bash -e {0}
-    run: |
-      # Install dev/test dependencies (python and node deps are independent,
-      # so install them concurrently)
-      start_time=$(date +%s)
-
-      bench setup requirements --dev &
-      dev_pid=$!
-
-      node_pid=""
-      if [ "${{ inputs.build-assets }}" == "true" ]; then
-        bench setup requirements --node &
-        node_pid=$!
-      fi
-
-      wait "$dev_pid"
-      if [ -n "$node_pid" ]; then
-        wait "$node_pid"
-      fi
-
-      end_time=$(date +%s)
-      echo -e "\033[33mInstall dev/test deps: $((end_time - start_time)) seconds\033[0m"
-
-  - shell: bash -e {0}
-    env:
-      DB: ${{ inputs.db }}
-      BUILD_ASSETS: ${{ inputs.build-assets }}
-      ASSETS_RESTORED: ${{ steps.built-assets-restore.outputs.cache-hit }}
-      PREBUILT_ASSETS: ${{ inputs.prebuilt-assets }}
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      BASE_REF: ${{ github.base_ref }}
-      ENABLE_SERVER_SCRIPTS: ${{ inputs.enable-server-scripts }}
-    run: |
-      # Create Site (asset build is CPU-bound and independent of the DB, so
-      # build it in the background while the site is being created)
-      start_time=$(date +%s)
-
-      if [ "$DB" == "postgres" ]; then
-        DB_ROOT_USER="postgres"
-        DB_ROOT_PWD="travis"
-      else
-        DB_ROOT_USER="root"
-        DB_ROOT_PWD="${{ inputs.db-root-password }}"
-      fi
-
-      # The database service has no health check, so the runner does not hold
-      # every step until it is up. The site is the first thing that needs it.
-      # MariaDB must accept a real login: mariadb-admin ping also succeeds
-      # while the image's temporary init server still refuses logins.
-      db_ready() {
-        case "$DB" in
-          mariadb) mariadb -h 127.0.0.1 -u "$DB_ROOT_USER" -p"$DB_ROOT_PWD" -e "SELECT 1" &> /dev/null ;;
-          postgres) pg_isready -h 127.0.0.1 -q ;;
-          *) true ;;
-        esac
-      }
-      for attempt in $(seq 1 120); do
-        db_ready && break
-        if [ "$attempt" == 120 ]; then
-          echo "The $DB service did not accept connections within 120 seconds"
-          exit 1
-        fi
-        sleep 1
-      done
-
-      # Reduce durability for CI speed — the DB is ephemeral, so trading crash
-      # safety for fewer fsyncs is free. innodb_flush_log_at_trx_commit=0 flushes
-      # the redo log once per second instead of on every commit.
-      if [ "$DB" == "mariadb" ]; then
-        mariadb -h 127.0.0.1 -u "$DB_ROOT_USER" -p"$DB_ROOT_PWD" -e "
-          SET GLOBAL innodb_flush_log_at_trx_commit = 0;
-          SET GLOBAL sync_binlog = 0;"
-      fi
-
-      bench set-config -g root_login "$DB_ROOT_USER"
-      bench set-config -g root_password "$DB_ROOT_PWD"
-      bench set-config -g admin_password admin
-      if [ "$ENABLE_SERVER_SCRIPTS" == "true" ]; then
-        bench set-config -g server_script_enabled 1 --parse
-      fi
-
-      # The assets of every commit on the base branch are published to its assets release.
-      # They match this checkout as long as the pull request changes no frontend file.
-      use_prebuilt_assets() {
-        [ "$PREBUILT_ASSETS" == "true" ] && [ -n "$BASE_SHA" ] || return 1
-        git -C apps/frappe fetch --quiet --depth 1 upstream "$BASE_SHA" || return 1
-        if git -C apps/frappe diff --name-only "$BASE_SHA" HEAD | grep -qE '\.(js|ts|vue|scss|css|less|html|svg)$|(^|/)package\.json$|(^|/)yarn\.lock$|^esbuild/|^island-toolchain/'; then
-          return 1
-        fi
-        curl -fsSL --retry 2 -o "$RUNNER_TEMP/assets.tar.gz" \
-          "https://github.com/${GITHUB_REPOSITORY}/releases/download/assets-${BASE_REF}/frappe-${BASE_SHA}.tar.gz" || return 1
-        tar -xzf "$RUNNER_TEMP/assets.tar.gz" -C apps/frappe --exclude manifest.json
-        # The build that is skipped also installs these; the Studio tests build an app with them.
-        yarn --cwd apps/frappe/studio/frontend install --frozen-lockfile --silent
-      }
-
-      build_pid=""
-      if [ "$ASSETS_RESTORED" == "true" ]; then
-        (cd sites && ../env/bin/python -c "import frappe; frappe.init(''); from frappe.bundler import make_asset_dirs, setup; setup(); make_asset_dirs()")
-        # the build also installs these packages, and tests need them
-        (
-          yarn --cwd apps/frappe/studio/frontend install --frozen-lockfile
-          node apps/frappe/ui/vite/island/install-toolchain.js
-        ) &> ${GITHUB_WORKSPACE}/build_assets.log &
-        build_pid=$!
-      elif [ "$BUILD_ASSETS" == "true" ]; then
-        build_options="--force --production"
-        if use_prebuilt_assets; then
-          echo "Using the assets built for $BASE_SHA"
-          build_options="--production --using-cached"
-        fi
-        CI=Yes bench build $build_options &> ${GITHUB_WORKSPACE}/build_assets.log &
-        build_pid=$!
-      fi
-
-      bench new-site test_site \
-        --db-type "$DB" \
-        --db-host 127.0.0.1 \
-        --db-name test_frappe \
-        --db-password test_frappe \
-        --verbose
-      bench --site test_site set-config allow_tests 1 --parse
-      bench --site test_site set-config host_name "http://test_site:8000"
-      bench --site test_site set-config auto_email_id "test@example.com"
-      bench --site test_site set-config mail_server localhost
-      bench --site test_site set-config mail_port 2525 --parse
-      bench --site test_site set-config mail_login "test@example.com"
-      bench --site test_site set-config mail_password test
-      bench --site test_site set-config disable_mail_smtp_authentication 1 --parse
-
-      if [ "$DB" == "mariadb" ]; then
-        bench --site test_site set-config monitor 1 --parse
-      fi
-
-      if [ -n "$build_pid" ]; then
-        if ! wait "$build_pid"; then
-          echo "Asset build failed:"
-          cat ${GITHUB_WORKSPACE}/build_assets.log
-          exit 1
-        fi
-        cat ${GITHUB_WORKSPACE}/build_assets.log
-      fi
-
-      end_time=$(date +%s)
-      echo -e "\033[33mCreate Site + Build Assets: $((end_time - start_time)) seconds\033[0m"
-
-  - name: Save built assets
-    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && steps.built-assets-restore.outputs.cache-hit != 'true' }}
-    uses: actions/cache/save@v4
-    with:
-      path: |
-        ${{ github.workspace }}/apps/frappe/frappe/public/dist
-        ${{ github.workspace }}/apps/frappe/frappe/public/studio
-        ${{ github.workspace }}/apps/frappe/frappe/public/flow
-        ${{ github.workspace }}/apps/frappe/frappe/public/app_builds
-        ${{ github.workspace }}/sites/assets/assets.json
-        ${{ github.workspace }}/sites/assets/assets-rtl.json
-        ${{ github.workspace }}/sites/assets/locale
-      key: ${{ steps.built-assets.outputs.key }}
-
-  - name: Save Studio node_modules
-    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && steps.studio-node-modules-restore.outputs.cache-hit != 'true' }}
-    uses: actions/cache/save@v4
-    with:
-      path: ${{ github.workspace }}/apps/frappe/studio/frontend/node_modules
-      key: ${{ steps.studio-node-modules-restore.outputs.cache-primary-key }}
-
-  - name: Save island toolchain
-    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
-    uses: actions/cache/save@v4
-    with:
-      path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
-      key: ${{ steps.island-toolchain-restore.outputs.cache-primary-key }}
-
-  - shell: bash -e {0}
-    run: |
-      # Start Bench
-      bench start &> ${GITHUB_WORKSPACE}/bench_start.log &
+      build-assets: ${{ inputs.build-assets }}
+      prebuilt-assets: ${{ inputs.prebuilt-assets }}
+      enable-server-scripts: ${{ inputs.enable-server-scripts }}
+      db: ${{ inputs.db }}
+      db-root-password: ${{ inputs.db-root-password }}
+      assets-key: ${{ steps.caches.outputs.assets-key }}
+      assets-hit: ${{ steps.caches.outputs.assets-hit }}
+      island-key: ${{ steps.caches.outputs.island-key }}
+      island-hit: ${{ steps.caches.outputs.island-hit }}
+      studio-key: ${{ steps.caches.outputs.studio-key }}
+      studio-hit: ${{ steps.caches.outputs.studio-hit }}

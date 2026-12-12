@@ -1,0 +1,30 @@
+name: 'Restore yarn cache'
+description: 'Restores the yarn cache that bench init installs from. Run it after setup-node.'
+outputs:
+  dir:
+    description: 'The yarn cache folder'
+    value: ${{ steps.yarn-cache.outputs.dir }}
+  cache-hit:
+    description: 'Whether the cache was restored'
+    value: ${{ steps.yarn-cache-restore.outputs.cache-hit }}
+  key:
+    description: 'The cache key, for the save after bench init'
+    value: ${{ steps.yarn-cache-restore.outputs.cache-primary-key }}
+
+runs:
+  using: "composite"
+  steps:
+  - id: yarn-cache
+    shell: bash -e {0}
+    run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
+
+  # bench init runs yarn install for the root package.json only, so this cache
+  # holds only the root lockfile's packages. It is saved right after bench
+  # init, before other installs add their packages to the same folder. It has
+  # no restore-keys, so packages that leave the lockfile leave the cache too.
+  - name: Restore yarn cache
+    id: yarn-cache-restore
+    uses: actions/cache/restore@v4
+    with:
+      path: ${{ steps.yarn-cache.outputs.dir }}
+      key: yarn-root-${{ runner.os }}-${{ hashFiles('yarn.lock') }}

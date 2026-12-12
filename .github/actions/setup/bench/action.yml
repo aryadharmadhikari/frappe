@@ -1,0 +1,76 @@
+name: 'Init bench'
+description: 'Creates the bench in the workspace. Run it after the system, python and yarn actions.'
+inputs:
+  enable-coverage:
+    required: false
+    default: false
+  disable-web:
+    required: false
+    default: false
+  disable-socketio:
+    required: false
+    default: false
+  disable-workers:
+    required: false
+    default: false
+  yarn-cache-dir:
+    required: true
+  yarn-cache-hit:
+    required: false
+    default: false
+  yarn-cache-key:
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+  - shell: bash -e {0}
+    run: |
+      # Init Bench
+      start_time=$(date +%s)
+      bench init ${GITHUB_WORKSPACE} \
+        --ignore-exist \
+        --frappe-path "${GITHUB_WORKSPACE}" \
+        --skip-assets \
+        --no-backups \
+        --python "$(which python)"
+
+      # bench init sets origin to the local checkout path, fix it to point at GitHub
+      git -C apps/frappe remote set-url upstream "https://github.com/${{ github.repository }}"
+
+      # Trim Procfile for CI
+      sed -i '/^watch:/d' Procfile
+      sed -i '/^schedule:/d' Procfile
+      if [ "${{ inputs.disable-web }}" == "true" ]; then
+        sed -i '/^web:/d' Procfile
+      elif [ "${{ inputs.enable-coverage }}" == "true" ]; then
+        sed -i 's|^web: bench serve|web: bench serve --with-coverage|' Procfile
+      fi
+      if [ "${{ inputs.disable-socketio }}" == "true" ]; then
+        sed -i '/^socketio:/d' Procfile
+      fi
+      if [ "${{ inputs.disable-workers }}" == "true" ]; then
+        sed -i '/^worker[^:]*:/d' Procfile
+      fi
+
+      # Tests declare the services they need with requires_test_service(). Derive those flags from the same inputs that trim the Procfile, so a job cannot  start a service it tells the tests is absent (or the reverse).
+      if [ "${{ inputs.disable-web }}" == "true" ]; then
+        echo "FRAPPE_TEST_WEB_SERVER=0" >> "$GITHUB_ENV"
+      else
+        echo "FRAPPE_TEST_WEB_SERVER=1" >> "$GITHUB_ENV"
+      fi
+      if [ "${{ inputs.disable-workers }}" == "true" ]; then
+        echo "FRAPPE_TEST_BACKGROUND_WORKER=0" >> "$GITHUB_ENV"
+      else
+        echo "FRAPPE_TEST_BACKGROUND_WORKER=1" >> "$GITHUB_ENV"
+      fi
+
+      end_time=$(date +%s)
+      echo -e "\033[33mInit Bench: $((end_time - start_time)) seconds\033[0m"
+
+  - name: Save yarn cache
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.yarn-cache-hit != 'true' }}
+    uses: actions/cache/save@v4
+    with:
+      path: ${{ inputs.yarn-cache-dir }}
+      key: ${{ inputs.yarn-cache-key }}
