@@ -110,12 +110,22 @@ jobs:
             with:
               node-version: 24
 
-      # Each chain below continues one of the six above. The uv and yarn
-      # caches are keyed on files in the checkout, so they start after it.
+      # The uv and yarn caches are keyed on files in the checkout, so they
+      # start after it.
+      - id: os-release
+        run: echo "version=$(lsb_release -rs)" >> "$GITHUB_OUTPUT"
+
       - id: uv
-        name: uv and bench CLI
+        name: Restore uv cache
         background: true
-        uses: ./.github/actions/uv-bench
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/develop' }}
+          cache-suffix: ubuntu-${{ steps.os-release.outputs.version }}
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/requirements*.txt
 
       - id: yarn-cache-dir
         run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
@@ -148,10 +158,17 @@ jobs:
             exit 1
           fi
 
-      # bench init needs the system packages and uv, not the yarn cache:
-      # it skips its yarn install, which the dependencies step runs later.
-      - name: Wait for the system packages and uv
-        wait: [system, uv]
+      # The bench CLI needs only uv. It installs while the system packages,
+      # which take longer, are still running.
+      - name: Wait for uv
+        wait: uv
+
+      - name: Install bench CLI
+        run: uv tool install frappe-bench
+
+      # bench init skips its yarn install, so it does not wait for the yarn cache.
+      - name: Wait for the system packages
+        wait: system
 
       - name: Init Bench
         env:
@@ -184,41 +201,26 @@ jobs:
           end_time=$(date +%s)
           echo -e "\033[33mInit Bench: $((end_time - start_time)) seconds\033[0m"
 
-      - name: Wait for the yarn cache
-        wait: yarn-cache
-
-      # Nothing here touches the database, so it runs beside Create Site.
-      - id: deps-and-assets
-        name: Dependencies and assets
+      # The site needs only frappe and the database, so it is created in the
+      # background while the steps below install the rest.
+      - id: site
+        name: Create Site
         background: true
-        uses: ./.github/actions/deps-and-assets
-        with:
-          node-version: 24
-          yarn-cache-dir: ${{ steps.yarn-cache-dir.outputs.dir }}
-          yarn-cache-key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
-          yarn-cache-hit: ${{ steps.yarn-cache.outputs.cache-hit }}
         env:
           PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
-
-      - name: Wait for the MariaDB container
-        wait: mariadb
-
-      # The container is up, but MariaDB must also accept logins: this is the
-      # check the service container's health check ran.
-      - name: Wait for MariaDB
         run: |
-          for attempt in $(seq 1 60); do
-            docker exec mariadb healthcheck.sh --connect --innodb_initialized && exit 0
+          # The container may still be pulling. It must also accept logins:
+          # this is the check the service container's health check ran.
+          for attempt in $(seq 1 120); do
+            docker exec mariadb healthcheck.sh --connect --innodb_initialized &> /dev/null && break
+            if [ "$attempt" == 120 ]; then
+              echo "MariaDB did not become ready within 120 seconds"
+              docker logs mariadb || true
+              exit 1
+            fi
             sleep 1
           done
-          echo "MariaDB did not become ready within 60 seconds"
-          docker logs mariadb
-          exit 1
 
-      - name: Create Site
-        env:
-          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
-        run: |
           start_time=$(date +%s)
 
           # The database is thrown away after the job, so fewer fsyncs cost nothing.
@@ -250,8 +252,99 @@ jobs:
           end_time=$(date +%s)
           echo -e "\033[33mCreate Site: $((end_time - start_time)) seconds\033[0m"
 
-      - name: Wait for the dependencies, assets, checks and smtp4dev
-        wait: [deps-and-assets, checks, smtp]
+      - id: built-assets
+        run: |
+          # Key the built assets on every tracked file the asset build reads
+          cd apps/frappe
+          hash=$({
+            git ls-files -s -- . ':!*.py' ':!*.md' ':!.github'
+            git ls-files -s -- frappe/bundler.py frappe/hooks.py frappe/commands/utils.py frappe/gettext frappe/studio
+          } | sha256sum | cut -d' ' -f1)
+          echo "key=built-assets-${{ runner.os }}-node24-${NODE_ENV:-development}-${hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore built assets
+        id: built-assets-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ github.workspace }}/apps/frappe/frappe/public/dist
+            ${{ github.workspace }}/apps/frappe/frappe/public/studio
+            ${{ github.workspace }}/apps/frappe/frappe/public/flow
+            ${{ github.workspace }}/apps/frappe/frappe/public/app_builds
+            ${{ github.workspace }}/sites/assets/assets.json
+            ${{ github.workspace }}/sites/assets/assets-rtl.json
+            ${{ github.workspace }}/sites/assets/locale
+          key: ${{ steps.built-assets.outputs.key }}
+
+      - name: Restore island toolchain
+        id: island-toolchain-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
+          key: island-toolchain-${{ runner.os }}-node24-${{ hashFiles('island-toolchain/yarn.lock') }}
+
+      - name: Set up Chromium
+        run: bench setup-chrome
+
+      - name: Wait for the yarn cache
+        wait: yarn-cache
+
+      - name: Install dev/test dependencies
+        env:
+          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+        run: |
+          # bench init skipped the root yarn install; --node runs it here.
+          bench setup requirements --dev &
+          dev_pid=$!
+          bench setup requirements --node &
+          node_pid=$!
+          wait "$dev_pid"
+          wait "$node_pid"
+
+      - name: Prepare assets
+        env:
+          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+          ASSETS_RESTORED: ${{ steps.built-assets-restore.outputs.cache-hit }}
+        run: |
+          if [ "$ASSETS_RESTORED" == "true" ]; then
+            (cd sites && ../env/bin/python -c "import frappe; frappe.init(''); from frappe.bundler import make_asset_dirs, setup; setup(); make_asset_dirs()")
+            # the build also installs these packages, and tests need them
+            yarn --cwd apps/frappe/studio/frontend install --frozen-lockfile
+            node apps/frappe/ui/vite/island/install-toolchain.js
+          else
+            CI=Yes bench build --force --production
+          fi
+
+      - name: Save built assets
+        if: ${{ github.ref == 'refs/heads/develop' && steps.built-assets-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ github.workspace }}/apps/frappe/frappe/public/dist
+            ${{ github.workspace }}/apps/frappe/frappe/public/studio
+            ${{ github.workspace }}/apps/frappe/frappe/public/flow
+            ${{ github.workspace }}/apps/frappe/frappe/public/app_builds
+            ${{ github.workspace }}/sites/assets/assets.json
+            ${{ github.workspace }}/sites/assets/assets-rtl.json
+            ${{ github.workspace }}/sites/assets/locale
+          key: ${{ steps.built-assets.outputs.key }}
+
+      - name: Save yarn cache
+        if: ${{ github.ref == 'refs/heads/develop' && steps.yarn-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.yarn-cache-dir.outputs.dir }}
+          key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
+
+      - name: Save island toolchain
+        if: ${{ github.ref == 'refs/heads/develop' && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
+          key: ${{ steps.island-toolchain-restore.outputs.cache-primary-key }}
+
+      - name: Wait for the site, checks and containers
+        wait: [site, checks, mariadb, smtp]
 
       - name: Start Bench
         run: bench start &> "$GITHUB_WORKSPACE/bench_start.log" &
