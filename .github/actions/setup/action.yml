@@ -85,7 +85,7 @@ runs:
   - uses: astral-sh/setup-uv@v6
     with:
       enable-cache: true
-      save-cache: ${{ github.ref == 'refs/heads/develop' }}
+      save-cache: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') }}
       cache-suffix: ubuntu-${{ steps.os-release.outputs.version }}
       cache-dependency-glob: |
         **/pyproject.toml
@@ -187,7 +187,7 @@ runs:
       echo -e "\033[33mInit Bench: $((end_time - start_time)) seconds\033[0m"
 
   - name: Save yarn cache
-    if: ${{ github.ref == 'refs/heads/develop' && steps.yarn-cache-restore.outputs.cache-hit != 'true' }}
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && steps.yarn-cache-restore.outputs.cache-hit != 'true' }}
     uses: actions/cache/save@v4
     with:
       path: ${{ steps.yarn-cache.outputs.dir }}
@@ -391,7 +391,7 @@ runs:
       echo -e "\033[33mCreate Site + Build Assets: $((end_time - start_time)) seconds\033[0m"
 
   - name: Save built assets
-    if: ${{ github.ref == 'refs/heads/develop' && inputs.build-assets == 'true' && steps.built-assets-restore.outputs.cache-hit != 'true' }}
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && steps.built-assets-restore.outputs.cache-hit != 'true' }}
     uses: actions/cache/save@v4
     with:
       path: |
@@ -405,14 +405,14 @@ runs:
       key: ${{ steps.built-assets.outputs.key }}
 
   - name: Save Studio node_modules
-    if: ${{ github.ref == 'refs/heads/develop' && inputs.build-assets == 'true' && steps.studio-node-modules-restore.outputs.cache-hit != 'true' }}
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && steps.studio-node-modules-restore.outputs.cache-hit != 'true' }}
     uses: actions/cache/save@v4
     with:
       path: ${{ github.workspace }}/apps/frappe/studio/frontend/node_modules
       key: ${{ steps.studio-node-modules-restore.outputs.cache-primary-key }}
 
   - name: Save island toolchain
-    if: ${{ github.ref == 'refs/heads/develop' && inputs.build-assets == 'true' && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
+    if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/faster-setup') && inputs.build-assets == 'true' && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
     uses: actions/cache/save@v4
     with:
       path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
