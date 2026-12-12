@@ -11,7 +11,7 @@ runs:
     - uses: astral-sh/setup-uv@v6
       with:
         enable-cache: true
-        save-cache: ${{ github.ref == 'refs/heads/develop' }}
+        save-cache: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') }}
         cache-suffix: ubuntu-${{ steps.os-release.outputs.version }}
         cache-dependency-glob: |
           **/pyproject.toml
