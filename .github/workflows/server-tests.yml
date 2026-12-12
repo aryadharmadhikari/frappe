@@ -121,7 +121,7 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          save-cache: ${{ github.ref == 'refs/heads/develop' }}
+          save-cache: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') }}
           cache-suffix: ubuntu-${{ steps.os-release.outputs.version }}
           cache-dependency-glob: |
             **/pyproject.toml
@@ -316,7 +316,7 @@ jobs:
           fi
 
       - name: Save built assets
-        if: ${{ github.ref == 'refs/heads/develop' && steps.built-assets-restore.outputs.cache-hit != 'true' }}
+        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.built-assets-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |
@@ -330,14 +330,14 @@ jobs:
           key: ${{ steps.built-assets.outputs.key }}
 
       - name: Save yarn cache
-        if: ${{ github.ref == 'refs/heads/develop' && steps.yarn-cache.outputs.cache-hit != 'true' }}
+        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.yarn-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.yarn-cache-dir.outputs.dir }}
           key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
 
       - name: Save island toolchain
-        if: ${{ github.ref == 'refs/heads/develop' && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
+        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
