@@ -146,9 +146,7 @@ jobs:
           BASE: ${{ github.base_ref || github.ref_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
-          if [ "$FRESH_SITE" == "true" ]; then
-            exit 0
-          fi
+          [ "$FRESH_SITE" == "true" ] && exit 0
           gh run list --repo "$GITHUB_REPOSITORY" --workflow server-tests.yml \
             --event "$SOURCE_EVENT" --status completed --limit 20 \
             --json databaseId,headSha,headBranch \
@@ -156,9 +154,7 @@ jobs:
           head -n 5 |
           while read -r run_id sha; do
             status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$BASE_SHA" --jq .status) || continue
-            if [ "$status" != "ahead" ] && [ "$status" != "identical" ]; then
-              continue
-            fi
+            [[ "$status" =~ ^(ahead|identical)$ ]] || continue
             gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name site-snapshot --dir "$RUNNER_TEMP/site-snapshot" && break
           done || true
 
@@ -210,19 +206,11 @@ jobs:
           PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
           UV_CACHE_CURRENT: ${{ steps.uv-cache.outputs.cache-matched-key == format('uv-{0}-py3.14-{1}', runner.os, hashFiles('pyproject.toml', 'flow/harness/pyproject.toml')) }}
         run: |
-          start_time=$(date +%s)
-
           # Without the current uv cache, uv can build mysqlclient or pycups
           # from source, so wait for their headers.
           if [ "$UV_CACHE_CURRENT" != "true" ]; then
-            for attempt in $(seq 1 180); do
-              [ -e /usr/include/mariadb/mysql.h ] && [ -e /usr/include/cups/cups.h ] && break
-              if [ "$attempt" == 180 ]; then
-                echo "The system packages were not installed within 180 seconds"
-                exit 1
-              fi
-              sleep 1
-            done
+            timeout 180 bash -c 'until [ -e /usr/include/mariadb/mysql.h ] && [ -e /usr/include/cups/cups.h ]; do sleep 1; done' ||
+              { echo "The system packages were not installed within 180 seconds"; exit 1; }
           fi
 
           # bench init has no flag to skip the yarn install of the root
@@ -243,9 +231,6 @@ jobs:
 
           # bench init sets origin to the local checkout path, fix it to point at GitHub
           git -C apps/frappe remote set-url upstream "https://github.com/${{ github.repository }}"
-
-          end_time=$(date +%s)
-          echo -e "\033[33mInit Bench: $((end_time - start_time)) seconds\033[0m"
 
       # MariaDB jobs need no PostgreSQL packages, so the pgdg repository is
       # not added.
@@ -335,8 +320,6 @@ jobs:
           # Temporary: what Docker and containerd did while the containers were created
           sudo journalctl -u docker.service -u containerd.service -o short-precise --no-pager | tail -n 150 || true
 
-          start_time=$(date +%s)
-
           # Each `bench set-config` starts Python and imports frappe, so the
           # config files are written directly.
           jq --arg password "$DB_ROOT_PASSWORD" \
@@ -377,9 +360,6 @@ jobs:
           mv "$RUNNER_TEMP/site_config.json" sites/test_site/site_config.json
 
           wait_for_redis
-
-          end_time=$(date +%s)
-          echo -e "\033[33mCreate Site: $((end_time - start_time)) seconds\033[0m"
 
       - id: chrome
         name: Set up Chromium
