@@ -96,6 +96,11 @@ jobs:
         # The database is thrown away after the job, so it skips the extra
         # writes that keep data safe after a crash.
         run: |
+          # Docker writes everything pending to disk before it creates a
+          # container. The kernel holds writes back by default, so make it
+          # write them as they come and leave Docker little to wait for.
+          sudo sysctl -q vm.dirty_background_bytes=16777216
+
           # Temporary: time the pull, create and start separately
           echo "pull start $(date -u +%T.%N)"
           docker pull --quiet mariadb:11.8
