@@ -267,6 +267,8 @@ jobs:
           echo "MariaDB ready after $attempt checks at $(date -u +%T.%N)"
           docker inspect --format 'container started {{.State.StartedAt}}' mariadb
           docker logs --timestamps mariadb 2>&1 | grep -iE 'entrypoint|ready for connections|InnoDB: (Initializing|Completed)' || true
+          # Temporary: what Docker and containerd did while the containers were created
+          sudo journalctl -u docker.service -u containerd.service -o short-precise --no-pager | tail -n 150 || true
 
           start_time=$(date +%s)
 
