@@ -137,20 +137,6 @@ jobs:
               key: uv-${{ runner.os }}-py3.14-${{ github.run_id }}
               restore-keys: uv-${{ runner.os }}-py3.14-
 
-      - id: yarn-cache-dir
-        run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
-
-      # Branches that save the yarn cache start it empty, so it holds only
-      # the packages of the current lock files.
-      - id: yarn-cache
-        name: Restore yarn cache
-        background: true
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ steps.yarn-cache-dir.outputs.dir }}
-          key: yarn-v2-${{ runner.os }}-${{ hashFiles('yarn.lock', 'studio/frontend/yarn.lock', 'flow/yarn.lock') }}
-          restore-keys: ${{ (github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/ci/mariadb-setup') && format('yarn-v2-{0}-', runner.os) || '' }}
-
       - name: Install bench CLI
         run: |
           # Hosts, git and test settings for the steps below
@@ -219,6 +205,25 @@ jobs:
         uses: awalsh128/cache-apt-pkgs-action@v1.6.3
         with:
           packages: libcups2-dev redis-server mariadb-client libmariadb-dev
+
+      # Docker can take 20 to 60 seconds to create the containers when the
+      # yarn cache download starts at the same time, so it starts after them.
+      - name: Wait for the containers to be created
+        wait: [mariadb, smtp]
+
+      - id: yarn-cache-dir
+        run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
+
+      # Branches that save the yarn cache start it empty, so it holds only
+      # the packages of the current lock files.
+      - id: yarn-cache
+        name: Restore yarn cache
+        background: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.yarn-cache-dir.outputs.dir }}
+          key: yarn-v2-${{ runner.os }}-${{ hashFiles('yarn.lock', 'studio/frontend/yarn.lock', 'flow/yarn.lock') }}
+          restore-keys: ${{ (github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/ci/mariadb-setup') && format('yarn-v2-{0}-', runner.os) || '' }}
 
       - name: Wait for the system packages
         wait: system
