@@ -91,8 +91,8 @@ jobs:
       # These need nothing from each other, so they all start together. The
       # containers and apt-get update run in the background: they take
       # longer than the others, and nothing needs them until later.
-      - id: mariadb
-        name: Start MariaDB
+      - id: containers
+        name: Start MariaDB and smtp4dev
         background: true
         # The database is thrown away after the job, so it skips the extra
         # writes that keep data safe after a crash.
@@ -101,6 +101,10 @@ jobs:
           # container. The kernel holds writes back by default, so make it
           # write them as they come and leave Docker little to wait for.
           sudo sysctl -q vm.dirty_background_bytes=16777216
+
+          docker run --detach --name smtp_server --publish 2525:25 --publish 3000:80 \
+            rnwood/smtp4dev:3.7.1 &
+          smtp_pid=$!
 
           # Temporary: time the pull, create and start separately
           echo "pull start $(date -u +%T.%N)"
@@ -115,6 +119,7 @@ jobs:
           echo "create end $(date -u +%T.%N)"
           docker start mariadb
           echo "start end $(date -u +%T.%N)"
+          wait "$smtp_pid"
 
       # Temporary: pending disk writes and I/O and CPU pressure, every second
       - id: pressure
@@ -126,13 +131,6 @@ jobs:
               "io $(grep some /proc/pressure/io) cpu $(grep some /proc/pressure/cpu)"
             sleep 1
           done
-
-      - id: smtp
-        name: Start smtp4dev
-        background: true
-        run: |
-          docker run --detach --name smtp_server --publish 2525:25 --publish 3000:80 \
-            rnwood/smtp4dev:3.7.1
 
       # A merge queue run installs a fresh site and saves its database. Other
       # runs restore the newest one that is part of their base branch, then
@@ -263,7 +261,7 @@ jobs:
       # Docker can take 20 to 60 seconds to create the containers when the
       # yarn cache download starts at the same time, so it starts after them.
       - name: Wait for the containers to be created
-        wait: [mariadb, smtp]
+        wait: containers
 
       # Branches that save the yarn cache start it empty, so it holds only
       # the packages of the current lock files.
@@ -429,49 +427,22 @@ jobs:
             CI=Yes bench build --force --production
           fi
 
-      - name: Save built assets
-        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.built-assets-restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+      - name: Save caches
+        if: ${{ github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup' }}
+        uses: ./.github/actions/save-caches
         with:
-          path: |
-            ${{ github.workspace }}/apps/frappe/frappe/public/dist
-            ${{ github.workspace }}/apps/frappe/frappe/public/studio
-            ${{ github.workspace }}/apps/frappe/frappe/public/flow
-            ${{ github.workspace }}/apps/frappe/frappe/public/app_builds
-            ${{ github.workspace }}/sites/assets/assets.json
-            ${{ github.workspace }}/sites/assets/assets-rtl.json
-            ${{ github.workspace }}/sites/assets/locale
-          key: ${{ steps.runner.outputs.built-assets-key }}
-
-      - name: Save yarn cache
-        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.yarn-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ steps.runner.outputs.yarn-cache-dir }}
-          key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
-
-      - name: Save island toolchain
-        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.island-toolchain-restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
-          key: island-toolchain-${{ runner.os }}-node24-${{ hashFiles('island-toolchain/yarn.lock') }}
-
-      # Keep only the wheels uv built from source: uv downloads the others
-      # faster than the cache restores them.
-      - name: Prune uv cache
-        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.uv-cache.outputs.cache-matched-key != steps.runner.outputs.uv-cache-key }}
-        run: uv cache prune --ci
-
-      - name: Save uv cache
-        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.uv-cache.outputs.cache-matched-key != steps.runner.outputs.uv-cache-key }}
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.UV_CACHE_DIR }}
-          key: ${{ steps.runner.outputs.uv-cache-key }}
+          built-assets-key: ${{ steps.runner.outputs.built-assets-key }}
+          built-assets-hit: ${{ steps.built-assets-restore.outputs.cache-hit }}
+          yarn-cache-dir: ${{ steps.runner.outputs.yarn-cache-dir }}
+          yarn-cache-key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
+          yarn-cache-hit: ${{ steps.yarn-cache.outputs.cache-hit }}
+          island-toolchain-hit: ${{ steps.island-toolchain-restore.outputs.cache-hit }}
+          uv-cache-dir: ${{ env.UV_CACHE_DIR }}
+          uv-cache-key: ${{ steps.runner.outputs.uv-cache-key }}
+          uv-cache-matched-key: ${{ steps.uv-cache.outputs.cache-matched-key }}
 
       - name: Wait for the site, Chromium and containers
-        wait: [site, chrome, mariadb, smtp, pressure]
+        wait: [site, chrome, containers, pressure]
 
       - name: Download test timings
         uses: actions/download-artifact@v8.0.2
