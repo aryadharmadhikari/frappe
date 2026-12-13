@@ -1,0 +1,83 @@
+name: Leak Check
+
+on:
+  push:
+    branches: [test/pti-rest-leaks]
+
+permissions:
+  contents: read
+
+jobs:
+  leaks:
+    name: Leaks (${{ matrix.shard }}/8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NODE_ENV: "production"
+      PYTHONWARNINGS: "module,ignore:::babel.messages.extract"
+      DB_ROOT_PASSWORD: db_root
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      mariadb:
+        image: mariadb:11.8
+        ports:
+          - 3306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=2s --health-retries=3 --tmpfs=/var/lib/mysql:rw,noexec,nosuid,size=2g
+        env:
+          MARIADB_ROOT_PASSWORD: ${{ env.DB_ROOT_PASSWORD }}
+      smtp_server:
+        image: rnwood/smtp4dev:3.7.1
+        ports:
+          - 2525:25
+          - 3000:80
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        name: Environment Setup
+        with:
+          python-version: '3.14'
+          node-version: 24
+          disable-socketio: true
+          db-root-password: ${{ env.DB_ROOT_PASSWORD }}
+          db: mariadb
+        env:
+          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
+
+      - name: Wait for web server
+        run: curl --fail --silent --retry 30 --retry-delay 1 --retry-connrefused http://test_site:8000/api/method/ping
+
+      - name: Check each module for leaks
+        run: |
+          check=apps/frappe/.github/helper/leak_check.py
+          py=./env/bin/python
+          # the first run completes setup and creates the global test records
+          bench --site test_site run-tests --module frappe.email.test_smtp > /dev/null 2>&1 || true
+          # values the tests do not use, so a test that overwrites them shows
+          bench --site test_site execute frappe.db.set_single_value \
+            --args '["System Settings", {"enable_password_policy": 1, "minimum_password_score": "2", "password_reset_limit": 5}]'
+          $py $check wait
+          report="$RUNNER_TEMP/leaks-${{ matrix.shard }}.txt"
+          : > "$report"
+          mkdir -p sites/leak-logs
+          while read -r module; do
+            $py $check snapshot "$RUNNER_TEMP/before.json"
+            bench --site test_site run-tests --module "$module" < /dev/null > "sites/leak-logs/$module.log" 2>&1 || true
+            result=$(grep -E "^(OK|FAILED)" "sites/leak-logs/$module.log" | tail -1)
+            $py $check wait
+            $py $check snapshot "$RUNNER_TEMP/after.json"
+            leaks=$($py $check diff "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json")
+            { echo "== $module: ${result:-NO RESULT}"; [ -n "$leaks" ] && echo "$leaks"; } >> "$report"
+          done < <(awk 'NR % 8 == ${{ matrix.shard }} % 8' apps/frappe/.github/leak-modules.txt)
+          { echo '```'; cat "$report"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cp "$report" sites/
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: leaks-${{ matrix.shard }}
+          path: |
+            sites/leaks-${{ matrix.shard }}.txt
+            sites/leak-logs
