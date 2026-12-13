@@ -96,12 +96,30 @@ jobs:
         # The database is thrown away after the job, so it skips the extra
         # writes that keep data safe after a crash.
         run: |
-          docker run --detach --name mariadb --publish 3306:3306 \
+          # Temporary: time the pull, create and start separately
+          echo "pull start $(date -u +%T.%N)"
+          docker pull --quiet mariadb:11.8
+          echo "pull end $(date -u +%T.%N)"
+          docker create --name mariadb --publish 3306:3306 \
             --tmpfs /var/lib/mysql:rw,noexec,nosuid,size=2g \
             --env MARIADB_ROOT_PASSWORD="$DB_ROOT_PASSWORD" \
             mariadb:11.8 \
             --innodb-flush-log-at-trx-commit=0 \
             --innodb-doublewrite=0
+          echo "create end $(date -u +%T.%N)"
+          docker start mariadb
+          echo "start end $(date -u +%T.%N)"
+
+      # Temporary: pending disk writes and I/O and CPU pressure, every second
+      - id: pressure
+        name: Sample disk pressure
+        background: true
+        run: |
+          for second in $(seq 1 45); do
+            echo "$(date -u +%T.%N) $(awk '/^(Dirty|Writeback):/ {printf "%s %s kB ", $1, $2}' /proc/meminfo)" \
+              "io $(grep some /proc/pressure/io) cpu $(grep some /proc/pressure/cpu)"
+            sleep 1
+          done
 
       - id: smtp
         name: Start smtp4dev
@@ -468,7 +486,7 @@ jobs:
           key: ${{ steps.uv-cache-key.outputs.key }}
 
       - name: Wait for the site, Chromium and containers
-        wait: [site, chrome, mariadb, smtp]
+        wait: [site, chrome, mariadb, smtp, pressure]
 
       - name: Download test timings
         uses: actions/download-artifact@v8.0.2
