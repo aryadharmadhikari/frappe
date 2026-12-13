@@ -198,13 +198,12 @@ jobs:
             --frappe-path "$GITHUB_WORKSPACE" \
             --skip-assets \
             --no-backups \
+            --skip-redis-config-generation \
+            --no-procfile \
             --python "$(which python)"
 
           # bench init sets origin to the local checkout path, fix it to point at GitHub
           git -C apps/frappe remote set-url upstream "https://github.com/${{ github.repository }}"
-
-          # This job runs no web server, workers or socketio
-          sed -i -E '/^(watch|schedule|web|socketio|worker[^:]*):/d' Procfile
 
           end_time=$(date +%s)
           echo -e "\033[33mInit Bench: $((end_time - start_time)) seconds\033[0m"
@@ -244,6 +243,15 @@ jobs:
         env:
           PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
         run: |
+          # bench init skipped these, as redis-server can still be installing
+          # then. This job runs no web server, workers or socketio.
+          (
+            bench setup redis
+            bench setup procfile
+            sed -i -E '/^(watch|schedule|web|socketio|worker[^:]*):/d' Procfile
+          ) &
+          procfile_pid=$!
+
           # The container may still be pulling. It must also accept logins:
           # this is the check the service container's health check ran.
           for attempt in $(seq 1 120); do
@@ -284,6 +292,8 @@ jobs:
             monitor: 1
           }' sites/test_site/site_config.json > "$RUNNER_TEMP/site_config.json"
           mv "$RUNNER_TEMP/site_config.json" sites/test_site/site_config.json
+
+          wait "$procfile_pid"
 
           end_time=$(date +%s)
           echo -e "\033[33mCreate Site: $((end_time - start_time)) seconds\033[0m"
