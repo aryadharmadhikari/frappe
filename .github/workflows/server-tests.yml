@@ -263,6 +263,10 @@ jobs:
             fi
             sleep 1
           done
+          # Temporary: when MariaDB became ready, and its own start-up timeline
+          echo "MariaDB ready after $attempt checks at $(date -u +%T.%N)"
+          docker inspect --format 'container started {{.State.StartedAt}}' mariadb
+          docker logs --timestamps mariadb 2>&1 | grep -iE 'entrypoint|ready for connections|InnoDB: (Initializing|Completed)' || true
 
           start_time=$(date +%s)
 
