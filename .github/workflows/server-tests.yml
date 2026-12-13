@@ -9,7 +9,8 @@ on:
     - cron: "0 0 * * *"
 
 concurrency:
-  group: server-${{ github.event_name }}-${{ github.event.number || github.ref_name }}
+  # Temporary: let measurement runs on the test branch run side by side
+  group: server-${{ github.event_name }}-${{ github.event.number || github.ref_name }}-${{ github.ref == 'refs/heads/ci/mariadb-setup' && github.run_id || '' }}
   cancel-in-progress: true
 
 permissions:
