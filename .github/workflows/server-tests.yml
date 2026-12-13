@@ -167,26 +167,32 @@ jobs:
       # The uv cache restores by prefix, so it does not need the checkout
       # and starts with it. It holds only the wheels uv built from source.
       - parallel:
-          - uses: actions/checkout@v7
-          - uses: actions/setup-python@v6
+          - name: Check out the code
+            uses: actions/checkout@v7
+          - name: Set up Python
+            uses: actions/setup-python@v6
             with:
               python-version: '3.14'
-          - uses: actions/setup-node@v6
+          - name: Set up Node
+            uses: actions/setup-node@v6
             with:
               node-version: 24
           # setup-uv sets UV_CACHE_DIR, so give it the path the cache steps use.
-          - uses: astral-sh/setup-uv@v6
+          - name: Set up uv
+            uses: astral-sh/setup-uv@v6
             with:
               enable-cache: false
               cache-local-path: ${{ env.UV_CACHE_DIR }}
           - id: uv-cache
+            name: Restore uv cache
             uses: actions/cache/restore@v4
             with:
               path: ${{ env.UV_CACHE_DIR }}
               key: uv-${{ runner.os }}-py3.14-${{ github.run_id }}
               restore-keys: uv-${{ runner.os }}-py3.14-
 
-      - name: Install bench CLI
+      - id: runner
+        name: Configure the runner
         run: |
           # Hosts, git and test settings for the steps below
           echo "127.0.0.1 test_site" | sudo tee -a /etc/hosts
@@ -196,6 +202,16 @@ jobs:
           echo "FRAPPE_TEST_BACKGROUND_WORKER=0" >> "$GITHUB_ENV"
           uv tool install frappe-bench
 
+          # Cache folder and keys for the steps below. The built assets are
+          # keyed on every tracked file the asset build reads.
+          echo "yarn-cache-dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
+          echo "uv-cache-key=uv-${{ runner.os }}-py3.14-${{ hashFiles('pyproject.toml', 'flow/harness/pyproject.toml') }}" >> "$GITHUB_OUTPUT"
+          hash=$({
+            git ls-files -s -- . ':!*.py' ':!*.md' ':!.github'
+            git ls-files -s -- frappe/bundler.py frappe/hooks.py frappe/commands/utils.py frappe/gettext frappe/studio
+          } | sha256sum | cut -d' ' -f1)
+          echo "built-assets-key=built-assets-${{ runner.os }}-node24-${NODE_ENV:-development}-${hash}" >> "$GITHUB_OUTPUT"
+
       # bench init skips its yarn install, so it does not wait for the yarn
       # cache. It also does not wait for the system packages when the uv
       # cache has the wheels of these dependencies: no build needs headers.
@@ -204,7 +220,7 @@ jobs:
         background: true
         env:
           PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
-          UV_CACHE_CURRENT: ${{ steps.uv-cache.outputs.cache-matched-key == format('uv-{0}-py3.14-{1}', runner.os, hashFiles('pyproject.toml', 'flow/harness/pyproject.toml')) }}
+          UV_CACHE_CURRENT: ${{ steps.uv-cache.outputs.cache-matched-key == steps.runner.outputs.uv-cache-key }}
         run: |
           # Without the current uv cache, uv can build mysqlclient or pycups
           # from source, so wait for their headers.
@@ -238,7 +254,7 @@ jobs:
         wait: apt-update
 
       - id: system
-        name: System packages
+        name: Install system packages
         background: true
         uses: awalsh128/cache-apt-pkgs-action@v1.6.3
         with:
@@ -249,9 +265,6 @@ jobs:
       - name: Wait for the containers to be created
         wait: [mariadb, smtp]
 
-      - id: yarn-cache-dir
-        run: echo "dir=$(yarn cache dir)" >> "$GITHUB_OUTPUT"
-
       # Branches that save the yarn cache start it empty, so it holds only
       # the packages of the current lock files.
       - id: yarn-cache
@@ -259,7 +272,7 @@ jobs:
         background: true
         uses: actions/cache/restore@v4
         with:
-          path: ${{ steps.yarn-cache-dir.outputs.dir }}
+          path: ${{ steps.runner.outputs.yarn-cache-dir }}
           key: yarn-v2-${{ runner.os }}-${{ hashFiles('yarn.lock', 'studio/frontend/yarn.lock', 'flow/yarn.lock') }}
           restore-keys: ${{ (github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/ci/mariadb-setup') && format('yarn-v2-{0}-', runner.os) || '' }}
 
@@ -366,16 +379,6 @@ jobs:
         background: true
         run: bench setup-chrome
 
-      - id: built-assets
-        run: |
-          # Key the built assets on every tracked file the asset build reads
-          cd apps/frappe
-          hash=$({
-            git ls-files -s -- . ':!*.py' ':!*.md' ':!.github'
-            git ls-files -s -- frappe/bundler.py frappe/hooks.py frappe/commands/utils.py frappe/gettext frappe/studio
-          } | sha256sum | cut -d' ' -f1)
-          echo "key=built-assets-${{ runner.os }}-node24-${NODE_ENV:-development}-${hash}" >> "$GITHUB_OUTPUT"
-
       - name: Restore built assets
         id: built-assets-restore
         uses: actions/cache/restore@v4
@@ -388,7 +391,7 @@ jobs:
             ${{ github.workspace }}/sites/assets/assets.json
             ${{ github.workspace }}/sites/assets/assets-rtl.json
             ${{ github.workspace }}/sites/assets/locale
-          key: ${{ steps.built-assets.outputs.key }}
+          key: ${{ steps.runner.outputs.built-assets-key }}
 
       - name: Restore island toolchain
         id: island-toolchain-restore
@@ -438,13 +441,13 @@ jobs:
             ${{ github.workspace }}/sites/assets/assets.json
             ${{ github.workspace }}/sites/assets/assets-rtl.json
             ${{ github.workspace }}/sites/assets/locale
-          key: ${{ steps.built-assets.outputs.key }}
+          key: ${{ steps.runner.outputs.built-assets-key }}
 
       - name: Save yarn cache
         if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.yarn-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
-          path: ${{ steps.yarn-cache-dir.outputs.dir }}
+          path: ${{ steps.runner.outputs.yarn-cache-dir }}
           key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
 
       - name: Save island toolchain
@@ -454,22 +457,18 @@ jobs:
           path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
           key: island-toolchain-${{ runner.os }}-node24-${{ hashFiles('island-toolchain/yarn.lock') }}
 
-      - id: uv-cache-key
-        if: ${{ github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup' }}
-        run: echo "key=uv-${{ runner.os }}-py3.14-${{ hashFiles('pyproject.toml', 'flow/harness/pyproject.toml') }}" >> "$GITHUB_OUTPUT"
-
       # Keep only the wheels uv built from source: uv downloads the others
       # faster than the cache restores them.
       - name: Prune uv cache
-        if: ${{ steps.uv-cache-key.outputs.key && steps.uv-cache.outputs.cache-matched-key != steps.uv-cache-key.outputs.key }}
+        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.uv-cache.outputs.cache-matched-key != steps.runner.outputs.uv-cache-key }}
         run: uv cache prune --ci
 
       - name: Save uv cache
-        if: ${{ steps.uv-cache-key.outputs.key && steps.uv-cache.outputs.cache-matched-key != steps.uv-cache-key.outputs.key }}
+        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.uv-cache.outputs.cache-matched-key != steps.runner.outputs.uv-cache-key }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.UV_CACHE_DIR }}
-          key: ${{ steps.uv-cache-key.outputs.key }}
+          key: ${{ steps.runner.outputs.uv-cache-key }}
 
       - name: Wait for the site, Chromium and containers
         wait: [site, chrome, mariadb, smtp, pressure]
