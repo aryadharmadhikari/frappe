@@ -146,7 +146,7 @@ jobs:
         run: |
           [ "$FRESH_SITE" == "true" ] && exit 0
           gh run list --repo "$GITHUB_REPOSITORY" --workflow server-tests.yml \
-            --event "$SOURCE_EVENT" --status completed --limit 20 \
+            --event "$SOURCE_EVENT" --limit 20 \
             --json databaseId,headSha,headBranch \
             --jq ".[] | select(.headBranch == \"$BASE\" or (.headBranch | startswith(\"gh-readonly-queue/$BASE/\"))) | \"\(.databaseId) \(.headSha)\"" |
           head -n 5 |
