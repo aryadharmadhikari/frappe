@@ -377,6 +377,8 @@ jobs:
         background: true
         run: bench setup-chrome
 
+      # The Save Built Assets workflow saves the built assets and the island
+      # toolchain on every push to develop, so this job only restores them.
       - name: Restore built assets
         id: built-assets-restore
         uses: actions/cache/restore@v4
@@ -392,7 +394,6 @@ jobs:
           key: ${{ steps.runner.outputs.built-assets-key }}
 
       - name: Restore island toolchain
-        id: island-toolchain-restore
         uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/apps/frappe/island-toolchain/node_modules
@@ -427,22 +428,28 @@ jobs:
             CI=Yes bench build --force --production
           fi
 
-      - name: Save caches
-        if: ${{ github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup' }}
-        uses: ./.github/actions/save-caches
+      - name: Save yarn cache
+        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.yarn-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
         with:
-          built-assets-key: ${{ steps.runner.outputs.built-assets-key }}
-          built-assets-hit: ${{ steps.built-assets-restore.outputs.cache-hit }}
-          yarn-cache-dir: ${{ steps.runner.outputs.yarn-cache-dir }}
-          yarn-cache-key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
-          yarn-cache-hit: ${{ steps.yarn-cache.outputs.cache-hit }}
-          island-toolchain-hit: ${{ steps.island-toolchain-restore.outputs.cache-hit }}
-          uv-cache-dir: ${{ env.UV_CACHE_DIR }}
-          uv-cache-key: ${{ steps.runner.outputs.uv-cache-key }}
-          uv-cache-matched-key: ${{ steps.uv-cache.outputs.cache-matched-key }}
+          path: ${{ steps.runner.outputs.yarn-cache-dir }}
+          key: ${{ steps.yarn-cache.outputs.cache-primary-key }}
 
-      - name: Wait for the site, Chromium and containers
-        wait: [site, chrome, containers, pressure]
+      # Keep only the wheels uv built from source: uv downloads the others
+      # faster than the cache restores them.
+      - name: Prune uv cache
+        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.uv-cache.outputs.cache-matched-key != steps.runner.outputs.uv-cache-key }}
+        run: uv cache prune --ci
+
+      - name: Save uv cache
+        if: ${{ (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/ci/mariadb-setup') && steps.uv-cache.outputs.cache-matched-key != steps.runner.outputs.uv-cache-key }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.UV_CACHE_DIR }}
+          key: ${{ steps.runner.outputs.uv-cache-key }}
+
+      - name: Wait for the site and Chromium
+        wait: [site, chrome, pressure]
 
       - name: Download test timings
         uses: actions/download-artifact@v8.0.2
