@@ -83,6 +83,7 @@ jobs:
       PILOT_SHA: a9dffc14d002bc2a3a3bda3a6eab92f165472cb7
       PILOT_HOME: /home/runner/pilot
       BENCH: /home/runner/pilot/benches/ci
+      FORCE_PLUTO: "1"
       # The uv cache and the bench are on different file systems.
       UV_LINK_MODE: copy
 
