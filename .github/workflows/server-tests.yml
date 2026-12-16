@@ -296,6 +296,7 @@ jobs:
         run: |
           df -h "$PILOT_HOME" || true
           free -m || true
+          du -sh "$BENCH"/chromium "$BENCH"/env "$BENCH"/apps/frappe/node_modules "$BENCH"/apps/frappe/studio/frontend/node_modules "$BENCH"/apps/frappe/island-toolchain/node_modules "$PILOT_HOME" 2> /dev/null || true
           for f in "$GITHUB_WORKSPACE"/*.log* "$BENCH"/logs/*.log*; do
             [ -f "$f" ] || continue
             echo "Printing log: $f";

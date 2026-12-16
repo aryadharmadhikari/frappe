@@ -293,6 +293,9 @@ def _fetch_external_resource(
 
 class Page:
 	def __init__(self, session, browser_context_id, page_type):
+		from frappe.utils.chromium.process import _log_chromium_use
+
+		_log_chromium_use(f"page {page_type}")
 		self.session = session
 		result, error = self.session.send(
 			"Target.createTarget", {"url": "", "browserContextId": browser_context_id}

@@ -117,6 +117,7 @@ class ChromiumManager:
 		return True
 
 	def start_chromium_process(self, debug=False):
+		_log_chromium_use("launch")
 		"""
 		Launches Chromium in headless mode with robust logging and error handling.
 		chrome switches
@@ -416,3 +417,30 @@ class ChromiumManager:
 		except requests.RequestException as e:
 			frappe.log_error(f"An error occurred: {e}")
 		return None
+
+
+def _log_chromium_use(event):
+	"""[measurement only] Record which test opened Chromium."""
+	try:
+		import inspect
+		import os
+		import time
+		import unittest
+
+		import frappe
+
+		test = next(
+			(
+				f.frame.f_locals["self"].id()
+				for f in inspect.stack(0)
+				if isinstance(f.frame.f_locals.get("self"), unittest.TestCase)
+			),
+			None,
+		)
+		request = getattr(getattr(frappe, "local", None), "request", None)
+		where = test or ("request " + request.path if request is not None else "unknown")
+		path = os.path.join(frappe.utils.get_bench_path(), "logs", "chromium-usage.log")
+		with open(path, "a") as f:
+			f.write(f"CHROMIUM_USE\t{event}\t{where}\t{os.getpid()}\t{time.time():.0f}\n")
+	except Exception:
+		pass
