@@ -90,7 +90,7 @@ def measure_time(func):
 
 
 @measure_time
-def get_pdf(
+def _get_pdf_impl(
 	html: str,
 	options: dict | None = None,
 	output: "PdfWriter" | None = None,
@@ -433,3 +433,47 @@ def get_host_url():
 		return frappe.request.host_url
 	else:
 		return get_url() + "/"
+
+
+def get_pdf(html, options=None, output=None, print_format=None, pdf_generator="chrome"):
+	"""[measurement only] Time every PDF render and record its engine and test."""
+	import os
+	import time
+
+	from frappe.utils.pdf_generator.pluto import plutoprint_can_render
+
+	if os.environ.get("FORCE_PLUTO") and pdf_generator == "chrome":
+		pdf_generator = "PlutoPrint"
+	pluto = (
+		pdf_generator == "PlutoPrint"
+		and not (options or {}).get("page-ranges")
+		and plutoprint_can_render(html)
+	)
+	start = time.perf_counter()
+	try:
+		return _get_pdf_impl(html, options, output, print_format, pdf_generator)
+	finally:
+		_log_pdf("pluto" if pluto else "chrome", time.perf_counter() - start)
+
+
+def _log_pdf(engine, seconds):
+	try:
+		import inspect
+		import os
+		import unittest
+
+		test = next(
+			(
+				f.frame.f_locals["self"].id()
+				for f in inspect.stack(0)
+				if isinstance(f.frame.f_locals.get("self"), unittest.TestCase)
+			),
+			None,
+		)
+		request = getattr(frappe.local, "request", None)
+		where = test or ("request " + request.path if request is not None else "unknown")
+		path = os.path.join(frappe.utils.get_bench_path(), "logs", "pdf-timing.log")
+		with open(path, "a") as f:
+			f.write(f"PDF_TIME\t{engine}\t{seconds:.3f}\t{where}\n")
+	except Exception:
+		pass
