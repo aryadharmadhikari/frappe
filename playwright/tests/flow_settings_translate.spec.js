@@ -72,10 +72,9 @@ test.beforeAll(async ({ admin }) => {
 test.afterAll(async ({ admin }) => {
 	if (translation) await admin.remove_doc("Translation", translation, true);
 	await dropUser(admin);
-	// Flow's own agent may link the added model, which blocks the delete: then turn it off
 	for (const [doctype, name, inserted] of added) {
-		const turnOff = () => admin.update_doc(doctype, name, { enabled: 0 });
-		await (inserted ? admin.remove_doc(doctype, name, true).catch(turnOff) : turnOff());
+		if (inserted) await admin.remove_doc(doctype, name, true);
+		else await admin.update_doc(doctype, name, { enabled: 0 });
 	}
 });
 

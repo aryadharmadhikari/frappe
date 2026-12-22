@@ -46,9 +46,7 @@ test.beforeEach(async ({ admin }) => {
 test.afterAll(async ({ admin }) => {
 	for (const name of [MODEL, RENAMED])
 		await admin.remove_doc("Flow Model", name, true).catch(() => {});
-	// Flow's own agent takes the site's first model and can't be deleted, so that model stays
-	for (const [doctype, name] of added)
-		await admin.remove_doc(doctype, name, true).catch(() => {});
+	for (const [doctype, name] of added) await admin.remove_doc(doctype, name, true);
 });
 
 for (const [device, viewport] of [

@@ -51,10 +51,9 @@ test.beforeEach(async ({ admin }) => {
 
 test.afterAll(async ({ admin }) => {
 	await admin.remove_doc("Flow Skill", SKILL, true);
-	// Flow's own agent may link a model it found first: that one is turned off instead
 	for (const [doctype, name, inserted] of added) {
-		const turnOff = () => admin.update_doc(doctype, name, { enabled: 0 });
-		await (inserted ? admin.remove_doc(doctype, name, true).catch(turnOff) : turnOff());
+		if (inserted) await admin.remove_doc(doctype, name, true);
+		else await admin.update_doc(doctype, name, { enabled: 0 });
 	}
 });
 

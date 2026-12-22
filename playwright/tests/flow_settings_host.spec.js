@@ -38,10 +38,9 @@ test.beforeAll(async ({ admin }) => {
 });
 
 test.afterAll(async ({ admin }) => {
-	// Flow's own agent links the site's first model, so a delete can fail: turn it off instead
 	for (const [doctype, name, inserted] of added) {
-		const turnOff = () => admin.update_doc(doctype, name, { enabled: 0 });
-		await (inserted ? admin.remove_doc(doctype, name, true).catch(turnOff) : turnOff());
+		if (inserted) await admin.remove_doc(doctype, name, true);
+		else await admin.update_doc(doctype, name, { enabled: 0 });
 	}
 });
 

@@ -67,6 +67,12 @@ export class Api {
 	}
 
 	async remove_doc(doctype, name, ignore_missing = false) {
+		if (doctype === "Flow Model") {
+			// Flow makes a site's first model its default, and a default model can't be deleted
+			const { data } = await this.get_doc("Flow Settings", "Flow Settings");
+			if (data.default_model === name)
+				await this.update_doc("Flow Settings", "Flow Settings", { default_model: null });
+		}
 		const res = await this.request.delete(`/api/resource/${doctype}/${name}`, {
 			headers: await this.headers(),
 		});
