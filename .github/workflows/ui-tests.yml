@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rep: [1, 2]
+        rep: [1, 2, 3, 4, 5]
         layout: [2x3-1, 2x3-2]
         include:
           - {layout: 2x3-1, shards: 2, workers: 3, shard: 1}
