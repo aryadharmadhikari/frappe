@@ -256,16 +256,18 @@ start_worker() {
 
 # A second site for the UI tests, copied like the parallel server tests copy theirs.
 copy_site() {
-	docker exec mariadb bash -eo pipefail -c '
+	for n in $(seq 2 "$WORKERS"); do
+	docker exec --env N="$n" mariadb bash -eo pipefail -c '
 		export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"
 		mariadb --user=root --execute="
-			CREATE DATABASE test_frappe_2;
-			CREATE USER test_frappe_2 IDENTIFIED BY \"test_frappe\";
-			GRANT ALL PRIVILEGES ON test_frappe_2.* TO test_frappe_2"
-		mariadb-dump --user=root --single-transaction test_frappe | mariadb --user=root test_frappe_2'
-	cp -a sites/test_site sites/test_site_2
-	update_json sites/test_site_2/site_config.json \
-		'{db_name: "test_frappe_2", db_user: "test_frappe_2", host_name: "http://test_site_2:8000"}'
+			CREATE DATABASE test_frappe_$N;
+			CREATE USER test_frappe_$N IDENTIFIED BY \"test_frappe\";
+			GRANT ALL PRIVILEGES ON test_frappe_$N.* TO test_frappe_$N"
+		mariadb-dump --user=root --single-transaction test_frappe | mariadb --user=root test_frappe_$N'
+	cp -a sites/test_site "sites/test_site_$n"
+	update_json "sites/test_site_$n/site_config.json" \
+		'{db_name: ("test_frappe_" + $n), db_user: ("test_frappe_" + $n), host_name: ("http://test_site_" + $n + ":8000")}' --arg n "$n"
+	done
 }
 
 # What the UI tests need: the web server, socketio and a worker.
