@@ -1,304 +1,79 @@
-name: UI worker capacity
+name: Playwright packages trial
 
 on:
   push:
     branches: [ci/ui-worker-capacity]
 
-concurrency:
-  group: ui-worker-capacity
-  cancel-in-progress: true
-
 permissions:
-  # Do not change this as GITHUB_TOKEN is being used by roulette
   contents: read
-  actions: read
-
-env:
-  DB_ROOT_PASSWORD: db_root
-  PILOT_SHA: a9dffc14d002bc2a3a3bda3a6eab92f165472cb7
-  PILOT_HOME: /home/runner/pilot
-  BENCH: /home/runner/pilot/benches/ci
-  # The uv cache and the bench are on different file systems.
-  UV_LINK_MODE: copy
 
 jobs:
-  test:
-    name: ${{ matrix.shards }}x${{ matrix.workers }} shard ${{ matrix.shard }} rep ${{ matrix.rep }}
+  first:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      NODE_ENV: "production"
-      # noisy 3rd party library warnings
-      PYTHONWARNINGS: "ignore"
-      WORKERS: ${{ matrix.workers }}
-      SHARD: ${{ matrix.shard }}
-      REP: ${{ matrix.rep }}
-      LAYOUT: ${{ matrix.shards }}x${{ matrix.workers }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        rep: [1, 2, 3, 4, 5]
-        layout: [4x2-1, 4x2-2, 4x2-3, 4x2-4, 3x3-1, 3x3-2, 3x3-3, 2x3-1, 2x3-2, 2x4-1, 2x4-2]
-        include:
-          - {layout: 4x2-1, shards: 4, workers: 2, shard: 1}
-          - {layout: 4x2-2, shards: 4, workers: 2, shard: 2}
-          - {layout: 4x2-3, shards: 4, workers: 2, shard: 3}
-          - {layout: 4x2-4, shards: 4, workers: 2, shard: 4}
-          - {layout: 3x3-1, shards: 3, workers: 3, shard: 1}
-          - {layout: 3x3-2, shards: 3, workers: 3, shard: 2}
-          - {layout: 3x3-3, shards: 3, workers: 3, shard: 3}
-          - {layout: 2x3-1, shards: 2, workers: 3, shard: 1}
-          - {layout: 2x3-2, shards: 2, workers: 3, shard: 2}
-          - {layout: 2x4-1, shards: 2, workers: 4, shard: 1}
-          - {layout: 2x4-2, shards: 2, workers: 4, shard: 2}
+    timeout-minutes: 15
     steps:
-      # The same setup as the MariaDB job in server-tests.yml: steps that need
-      # nothing from each other start together, the longest in the background.
-
-      # In memory the bench extracts without disk writes, which stall Docker.
-      - &mount
-        name: Mount the bench folder in memory
-        run: |
-          sudo mkdir -p "$PILOT_HOME"
-          sudo mount -t tmpfs -o "size=8g,uid=$(id -u),gid=$(id -g),mode=755" tmpfs "$PILOT_HOME"
-
-      - &containers
-        id: containers
-        name: Start MariaDB
-        background: true
-        run: |
-          # See the same step in server-tests.yml for these settings.
-          sudo sysctl -q vm.dirty_background_bytes=16777216
-          docker run --detach --name mariadb --publish 3306:3306 \
-            --tmpfs /var/lib/mysql:rw,noexec,nosuid,size=2g \
-            --env MARIADB_ROOT_PASSWORD="$DB_ROOT_PASSWORD" \
-            mariadb:11.8 \
-            --innodb-flush-log-at-trx-commit=0 \
-            --innodb-doublewrite=0
-
-      # The newest site that a merge queue run of server-tests.yml installed on the
-      # base branch. It is restored and migrated.
-      - &snapshot
-        id: snapshot
-        name: Download site snapshot
-        background: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.base_ref || github.event.merge_group.base_ref || github.ref_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
-        run: |
-          gh run list --repo "$GITHUB_REPOSITORY" --workflow server-tests.yml \
-            --event merge_group --limit 20 \
-            --json databaseId,headSha,headBranch \
-            --jq ".[] | select(.headBranch | startswith(\"gh-readonly-queue/${BASE#refs/heads/}/\")) | \"\(.databaseId) \(.headSha)\"" |
-          head -n 5 |
-          while read -r run_id sha; do
-            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$BASE_SHA" --jq .status) || continue
-            [[ "$status" =~ ^(ahead|identical)$ ]] || continue
-            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name site-snapshot --dir "$RUNNER_TEMP/site-snapshot" && break
-          done || true
-
-      # The MariaDB job of server-tests.yml saves this bench. The other jobs only
-      # restore it, so PILOT_SHA and the key must match that workflow.
-      - &bench-cache
-        id: bench-cache
-        name: Restore the Pilot bench
-        background: true
-        uses: actions/cache/restore@v6
-        with:
-          path: /home/runner/pilot
-          key: pilot-bench-v4-${{ runner.os }}-${{ env.PILOT_SHA }}-${{ github.run_id }}
-          restore-keys: pilot-bench-v4-${{ runner.os }}-${{ env.PILOT_SHA }}-
-
-      # The apt cache step below resolves package versions from these lists.
-      - &apt-update
-        id: apt-update
-        name: Update apt package lists
-        background: true
-        run: sudo apt-get update -qq
-
-      # Steps that start together can read an empty event.json
-      # (actions/runner#4641), so these avoid actions that read it.
-      # Switch back once actions/runner#4643 is released.
-      - &tools
-        parallel:
-          - name: Check out the code
-            run: |
-              git init --quiet "$GITHUB_WORKSPACE"
-              git -C "$GITHUB_WORKSPACE" fetch --quiet --depth 1 --no-tags \
-                "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
-              git -C "$GITHUB_WORKSPACE" checkout --quiet FETCH_HEAD
-          - name: Set up Python
-            uses: actions/setup-python@v6
-            with:
-              python-version: '3.14'
-          # Node 24 from the tool cache, downloaded only if missing.
-          - name: Set up Node
-            run: |
-              node_dir=$(ls -d "$RUNNER_TOOL_CACHE"/node/24.*/x64 2>/dev/null | sort -V | tail -n 1 || true)
-              if [ -z "$node_dir" ]; then
-                version=$(curl -fsSL https://nodejs.org/dist/index.json |
-                  jq -r '[.[] | select(.version | startswith("v24."))][0].version')
-                node_dir="$RUNNER_TEMP/node-$version"
-                mkdir -p "$node_dir"
-                curl -fsSL "https://nodejs.org/dist/$version/node-$version-linux-x64.tar.xz" |
-                  tar -xJ -C "$node_dir" --strip-components=1
-              fi
-              echo "$node_dir/bin" >> "$GITHUB_PATH"
-          - name: Set up uv
-            uses: astral-sh/setup-uv@v6
-            with:
-              enable-cache: false
-
-      - &wait-apt
-        name: Wait for apt-get update
-        wait: apt-update
-
-      - &system
-        id: system
-        name: Install system packages
-        background: true
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: libcups2-dev redis-server mariadb-client libmariadb-dev
-
-      - &wait-bench
-        name: Wait for the Pilot bench and the system packages
-        wait: [bench-cache, system]
-
-      # The script holds the longer steps of this job.
-      - &bench
-        id: bench
-        name: Update the Pilot bench
-        env:
-          PACKAGES_HASH: ${{ hashFiles('pyproject.toml', 'flow/harness/pyproject.toml', 'package.json', 'yarn.lock', 'studio/frontend/package.json', 'studio/frontend/yarn.lock', 'flow/package.json', 'flow/yarn.lock', 'island-toolchain/package.json', 'island-toolchain/yarn.lock') }}
-        run: bash .github/helper/server_tests.sh bench
-
-      - &wait-snapshot
-        name: Wait for the site snapshot
-        wait: snapshot
-
-      # Created in the background while the assets are prepared.
-      - &site
-        id: site
-        name: Create Site
-        background: true
-        env:
-          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
-        run: bash .github/helper/server_tests.sh site
-
-      # A current bench has Chromium, unless frappe now needs another version.
-      - &chrome
-        id: chrome
-        name: Set up Chromium
-        background: true
-        run: pilot -b ci frappe setup-chrome
-
-      - name: Restore Playwright browsers
-        id: playwright-cache
-        background: true
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('frappe/commands/testing.py') }}
-
-      # Same paths as the Save Built Assets workflow, so its cache restores here.
-      - &built-assets
-        name: Restore built assets
-        id: built-assets
+      - id: c
         uses: actions/cache/restore@v6
         with:
           path: |
-            ${{ github.workspace }}/apps/frappe/frappe/public/dist
-            ${{ github.workspace }}/apps/frappe/frappe/public/studio
-            ${{ github.workspace }}/apps/frappe/frappe/public/flow
-            ${{ github.workspace }}/apps/frappe/frappe/public/app_builds
-            ${{ github.workspace }}/sites/assets/assets.json
-            ${{ github.workspace }}/sites/assets/assets-rtl.json
-            ${{ github.workspace }}/sites/assets/locale
-          key: ${{ steps.bench.outputs.built-assets-key }}
-
-      - &assets
-        name: Prepare assets
-        env:
-          PYTHONWARNINGS: "ignore:Unimplemented abstract methods {'locate_file'}:DeprecationWarning"
-          ASSETS_RESTORED: ${{ steps.built-assets.outputs.cache-hit }}
-          BENCH_STATE: ${{ steps.bench.outputs.state }}
-        run: bash .github/helper/server_tests.sh assets
-
-      # After the assets, whose build can change node_modules too.
+            ~/.cache/ms-playwright
+            ~/.cache/playwright-packages
+          key: pw-packages-trial-${{ github.run_id }}
       - name: Install Playwright
-        id: playwright
-        background: true
-        run: bash .github/helper/server_tests.sh playwright
-
-      - &wait-site
-        name: Wait for the site and Chromium
-        wait: [site, chrome]
-
-      - name: Wait for Playwright
-        wait: [playwright, playwright-cache]
-
-      - name: Start the web server, socketio and a worker
-        run: bash .github/helper/server_tests.sh services
-
-      - name: Verify yarn.lock
-        run: git -C "$BENCH/apps/frappe" diff --exit-code yarn.lock studio/frontend/yarn.lock flow/yarn.lock
-
-      - name: Site Setup
-        working-directory: ${{ env.BENCH }}
         run: |
-          # a second site, so the shard can run two workers without sharing data
-          for n in $(seq 2 "$WORKERS"); do echo "127.0.0.1 test_site_$n" | sudo tee -a /etc/hosts; done
-          bash "$GITHUB_WORKSPACE/.github/helper/server_tests.sh" copy-site
-
-          for site in test_site $(seq -f 'test_site_%g' 2 "$WORKERS"); do
-            bench --site $site execute frappe.utils.install.complete_setup_wizard
-            bench --site $site execute frappe.tests.ui_test_helpers.create_test_user
-          done
-
-      - name: Run Tests
-        id: ui-tests
+          mkdir -p apps/frappe/node_modules
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/playwright" "@playwright/test@1.63.0"
+          cp -a "$RUNNER_TEMP/playwright/node_modules/." apps/frappe/node_modules/
+      - name: Install packages
         run: |
-          nohup python3 .github/helper/resource_diag.py sample "$RUNNER_TEMP/diag.jsonl" &> "$RUNNER_TEMP/diag.err" &
-          bench --site test_site \
-            run-ui-tests frappe \
-              --headless \
-              $(seq -f '--parallel-site test_site_%g' 2 "$WORKERS") \
-              --shard=${{ matrix.shard }}/${{ matrix.shards }}
-
-      - name: Resource summary
-        if: always()
-        run: |
-          cat "$RUNNER_TEMP/diag.err"
-          python3 .github/helper/resource_diag.py summary "$RUNNER_TEMP/diag.jsonl"
-
-      - name: Upload samples
-        if: always()
-        uses: actions/upload-artifact@v7
+          set -eo pipefail
+          # The system packages of Chromium, mostly fonts, are cached with the browser.
+          # apt downloads only the ones that are missing or outdated.
+          packages="$HOME/.cache/playwright-packages" archives=/var/cache/apt/archives
+          mkdir -p "$packages"
+          echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99keep-packages > /dev/null
+          sudo apt-get clean
+          sudo find "$packages" -name '*.deb' -exec cp -t "$archives" {} +
+          apps/frappe/node_modules/.bin/playwright install-deps chromium
+          find "$archives" -maxdepth 1 -name '*.deb' -exec cp -t "$packages" {} +
+          ls -la "$packages"
+      - name: What run-ui-tests does
+        run: apps/frappe/node_modules/.bin/playwright install --with-deps chromium
+      - uses: actions/cache/save@v6
         with:
-          name: diag-${{ matrix.layout }}-${{ matrix.rep }}
-          path: ${{ runner.temp }}/diag.jsonl
-
-      - name: Upload Playwright Report
-        if: always() && steps.ui-tests.outcome == 'failure'
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-report-${{ matrix.layout }}-${{ matrix.rep }}
           path: |
-            ${{ env.BENCH }}/apps/frappe/playwright-report
-            ${{ env.BENCH }}/apps/frappe/test-results
-
-      - name: Setup tmate session
-        uses: mxschmitt/action-tmate@v3
-        if: ${{ failure() && contains( github.event.pull_request.labels.*.name, 'debug-gha') }}
-
-      - name: Show bench output
-        if: ${{ always() }}
+            ~/.cache/ms-playwright
+            ~/.cache/playwright-packages
+          key: ${{ steps.c.outputs.cache-primary-key }}
+  second:
+    needs: first
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - id: c
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/playwright-packages
+          key: pw-packages-trial-${{ github.run_id }}
+      - name: Install Playwright
         run: |
-          for f in "$GITHUB_WORKSPACE"/*.log* "$BENCH"/logs/*.log*; do
-            [ -f "$f" ] || continue
-            echo "Printing log: $f";
-            cat "$f"
-          done
+          mkdir -p apps/frappe/node_modules
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/playwright" "@playwright/test@1.63.0"
+          cp -a "$RUNNER_TEMP/playwright/node_modules/." apps/frappe/node_modules/
+      - name: Install packages
+        run: |
+          set -eo pipefail
+          # The system packages of Chromium, mostly fonts, are cached with the browser.
+          # apt downloads only the ones that are missing or outdated.
+          packages="$HOME/.cache/playwright-packages" archives=/var/cache/apt/archives
+          mkdir -p "$packages"
+          echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99keep-packages > /dev/null
+          sudo apt-get clean
+          sudo find "$packages" -name '*.deb' -exec cp -t "$archives" {} +
+          apps/frappe/node_modules/.bin/playwright install-deps chromium
+          find "$archives" -maxdepth 1 -name '*.deb' -exec cp -t "$packages" {} +
+          ls -la "$packages"
+      - name: What run-ui-tests does
+        run: apps/frappe/node_modules/.bin/playwright install --with-deps chromium
