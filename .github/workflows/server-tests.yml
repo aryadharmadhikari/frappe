@@ -5,7 +5,7 @@ on:
     types: [frappe-framework-change]
   push:
     branches:
-      - version-16-hotfix
+      - ci/v16-setup-pilot-trial
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -111,7 +111,7 @@ jobs:
               json.dump(dict(sorted(merged.items())), open(out, "w"), indent=2)
           '
       - name: Save test timings
-        if: ${{ github.ref == 'refs/heads/version-16-hotfix' }}
+        if: ${{ github.ref == 'refs/heads/ci/v16-setup-pilot-trial' }}
         uses: actions/upload-artifact@v7
         with:
           name: test-timings-v16

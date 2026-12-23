@@ -65,8 +65,8 @@ jobs:
       WORKERS: 3
       # Shard 1 saves files for later runs: its site in the merge queue, its bench
       # after a push, and its assets in both.
-      FRESH_SITE: ${{ github.event_name == 'merge_group' && matrix.index == 1 }}
-      SAVE_BENCH: ${{ github.ref == 'refs/heads/version-16-hotfix' && matrix.index == 1 }}
+      FRESH_SITE: ${{ github.event_name == 'push' && matrix.index == 1 }}
+      SAVE_BENCH: ${{ github.ref == 'refs/heads/ci/v16-setup-pilot-trial' && matrix.index == 1 }}
       PILOT_SHA: a9dffc14d002bc2a3a3bda3a6eab92f165472cb7
       PILOT_HOME: /home/runner/pilot
       BENCH: /home/runner/pilot/benches/ci
