@@ -39,10 +39,19 @@ jobs:
       fail-fast: false
       matrix:
         rep: [1, 2, 3, 4, 5]
-        layout: [2x3-1, 2x3-2]
+        layout: [4x2-1, 4x2-2, 4x2-3, 4x2-4, 3x3-1, 3x3-2, 3x3-3, 2x3-1, 2x3-2, 2x4-1, 2x4-2]
         include:
+          - {layout: 4x2-1, shards: 4, workers: 2, shard: 1}
+          - {layout: 4x2-2, shards: 4, workers: 2, shard: 2}
+          - {layout: 4x2-3, shards: 4, workers: 2, shard: 3}
+          - {layout: 4x2-4, shards: 4, workers: 2, shard: 4}
+          - {layout: 3x3-1, shards: 3, workers: 3, shard: 1}
+          - {layout: 3x3-2, shards: 3, workers: 3, shard: 2}
+          - {layout: 3x3-3, shards: 3, workers: 3, shard: 3}
           - {layout: 2x3-1, shards: 2, workers: 3, shard: 1}
           - {layout: 2x3-2, shards: 2, workers: 3, shard: 2}
+          - {layout: 2x4-1, shards: 2, workers: 4, shard: 1}
+          - {layout: 2x4-2, shards: 2, workers: 4, shard: 2}
     steps:
       # The same setup as the MariaDB job in server-tests.yml: steps that need
       # nothing from each other start together, the longest in the background.
