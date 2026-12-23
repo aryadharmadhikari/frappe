@@ -3,6 +3,8 @@ name: Postgres
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [ci/v16-setup-pilot-trial]
   workflow_dispatch:
 
 concurrency:
@@ -19,7 +21,7 @@ jobs:
   timings:
     name: Restore Test Timings
     if: >-
-      ${{ github.event_name == 'workflow_dispatch'
+      ${{ github.event_name == 'push'
       || (contains(github.event.pull_request.labels.*.name, 'postgres')
       && (github.event.action != 'labeled' || github.event.label.name == 'postgres')) }}
     runs-on: ubuntu-latest
@@ -45,7 +47,7 @@ jobs:
     name: Integration (Postgres, ${{ matrix.index }})
     needs: timings
     if: >-
-      ${{ github.event_name == 'workflow_dispatch'
+      ${{ github.event_name == 'push'
       || (contains(github.event.pull_request.labels.*.name, 'postgres')
       && (github.event.action != 'labeled' || github.event.label.name == 'postgres')) }}
     runs-on: ubuntu-latest

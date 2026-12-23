@@ -5,6 +5,8 @@ on:
   merge_group:
   repository_dispatch:
     types: [frappe-framework-change]
+  push:
+    branches: [ci/v16-setup-pilot-trial]
   workflow_dispatch:
   schedule:
     # Run everday at midnight UTC / 5:30 IST
