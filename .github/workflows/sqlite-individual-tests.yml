@@ -3,6 +3,8 @@ name: SQLite Individual
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [ci/v16-baseline-trial]
   workflow_dispatch:
 
 concurrency:
@@ -21,7 +23,7 @@ env:
 jobs:
   discover:
     if: >-
-      ${{ github.event_name == 'workflow_dispatch'
+      ${{ github.event_name == 'push'
       || (contains(github.event.pull_request.labels.*.name, 'sqlite')
       && (github.event.action != 'labeled' || github.event.label.name == 'sqlite')) }}
     runs-on: ubuntu-latest
@@ -165,7 +167,7 @@ jobs:
 
   http-integration:
     if: >-
-      ${{ github.event_name == 'workflow_dispatch'
+      ${{ github.event_name == 'push'
       || (contains(github.event.pull_request.labels.*.name, 'sqlite')
       && (github.event.action != 'labeled' || github.event.label.name == 'sqlite')) }}
     runs-on: ubuntu-latest

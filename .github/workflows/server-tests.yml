@@ -5,7 +5,7 @@ on:
     types: [frappe-framework-change]
   push:
     branches:
-      - version-16-hotfix
+      - ci/v16-baseline-trial
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -50,7 +50,7 @@ jobs:
     name: Tests
     uses: ./.github/workflows/_base-server-tests.yml
     with:
-      enable-postgres: ${{ contains(github.event.pull_request.labels.*.name, 'postgres') }} # This enables PostgreSQL to run tests
+      enable-postgres: true # This enables PostgreSQL to run tests
       enable-sqlite: false  # This will test against both MariaDB and SQLite if enabled
       parallel-runs: 2
       enable-coverage: ${{ !contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) }}
