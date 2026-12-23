@@ -35,7 +35,9 @@ test.beforeAll(async ({ admin }) => {
 test.afterAll(async ({ admin }) => {
 	await admin.remove_doc("Flow Skill", SKILL, true).catch(() => {});
 	await admin.remove_doc("Flow Model", EMBEDDING, true).catch(() => {});
-	for (const [doctype, name] of added) await admin.remove_doc(doctype, name, true);
+	// Flow's own agent takes the site's first model and can't be deleted, so that model stays
+	for (const [doctype, name] of added)
+		await admin.remove_doc(doctype, name, true).catch(() => {});
 });
 
 async function addSkill(admin) {

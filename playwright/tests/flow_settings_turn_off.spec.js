@@ -43,7 +43,11 @@ test.beforeEach(async ({ admin }) => {
 });
 
 test.afterAll(async ({ admin }) => {
-	for (const [doctype, name] of added) await admin.remove_doc(doctype, name, true);
+	// Flow's own agent may link the site's first model, which then can't go: it is turned off
+	for (const [doctype, name] of added)
+		await admin
+			.remove_doc(doctype, name, true)
+			.catch(() => admin.update_doc(doctype, name, { enabled: 0 }));
 });
 
 async function shot(page, name) {
